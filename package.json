@@ -1,0 +1,32 @@
+{
+  "name": "zubra-builder",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A visual editor for Zubra projects: opens .zb files, shows them running, and turns each action into a readable edit to the file.",
+  "type": "module",
+  "license": "ISC",
+  "author": "Mikey Nichols",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zubra-js/zubra-builder"
+  },
+  "scripts": {
+    "dev": "vite",
+    "test": "node --test test/*.test.js",
+    "test:corpus": "node --test test/corpus.test.js",
+    "test:e2e": "playwright test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@zubra/compiler": "6.0.6",
+    "@zubra/runtime": "6.0.6",
+    "zubra-ui": "github:zubra-js/zubra-ui#8ee30e2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@zubra/unplugin": "6.0.6",
+    "vite": "8.4.1"
+  }
+}
