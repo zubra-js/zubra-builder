@@ -1,6 +1,6 @@
 # Roadmap: Zubra Builder, a visual editor for `.zb` projects
 
-*Drafted 2026-12-06. Mikey: "build a third Zubra-js repository called something like Zubra Builder, an Electron (or Tauri) app that allows folks to build full-fledged apps from an intuitive interface, not having to write code, leaning into Zubra UI, and customize an entire app, or just one single zb component at a time." A proposal, not a decision: the decisions needed are at the end. Written from Zubra's planning notes as they stood on 2026-12-04, **not** checked against the `zubra`, `zubra-ui` or kit repositories, so every "already exists" below is a claim to confirm in B0. Note names in backticks (`decisions/siblings.md` and so on) refer to those planning notes.*
+*Drafted 2026-12-06. Mikey: "build a third Zubra-js repository called something like Zubra Builder, an Electron (or Tauri) app that allows folks to build full-fledged apps from an intuitive interface, not having to write code, leaning into Zubra UI, and customize an entire app, or just one single zb component at a time." A proposal, not a decision: the decisions needed are at the end. Written from Zubra's planning notes as they stood on 2026-12-04, **not** checked against the `zubra`, `zubra-ui` or kit repositories, so every "already exists" below was a claim to confirm in B0. **B0 checked it on 2026-12-06** against zubra `a12b622b`, zubra-ui `8ee30e2` and the kit `a4fcea5`; the table below is corrected and the evidence is in `plan/evidence/b0-confirmed.md`. Note names in backticks (`decisions/siblings.md` and so on) refer to those planning notes.*
 
 ## The answer in one line
 
@@ -10,16 +10,16 @@
 
 Two apps (Tailgate, CineStack) were assembled from the kit, and the ecosystem roadmap already says "an app is mostly assembly". A builder is the interface for assembly. The pieces it needs mostly exist as separate parts:
 
-| The Builder needs | Already in (to confirm in B0) |
+| The Builder needs | Already in (confirmed or corrected in B0) |
 |---|---|
-| A palette with each component's props, slots and variants | Zubra UI (81 components on `master` on 2026-11-10); props reach the manifest (`custom-elements.json`), typings and the API tables; `zubra mcp` lists, describes and checks components locally |
-| A theme panel | Zubra UI's scoped theme sets (`themes/sets/<name>.json`) and the site's live editor; the theme compiler (`site/theme-compiler.js`) is shared by the build and the editor |
+| A palette with each component's props, slots and variants | Zubra UI (100 components on `master` on 2026-12-04; it had 81 from 2026-11-13 to 2026-11-23); props reach the compiler's manifest (`--emit manifest`, generated per component: no `custom-elements.json` is committed, only `zubra build --lib` writes one), the typings and the API tables; `zubra mcp` lists, describes and checks components locally (names, not values) |
+| A theme panel | Zubra UI's scoped theme sets (`themes/sets/<name>.json`, five of them) and the site's Theme studio (`/studio/`, `site/assets/studio.js`); the theme compiler (`site/theme-compiler.js`) is shared by the build, the studio and the page composer |
 | Click a thing in the preview, land on its source | `--devtools`: parts get `at: [line, column]`, definitions get `source: { file, at }`; Open in editor (`roadmap-devtools.md`). Covers component hosts and bindings; **plain static markup is not covered** |
 | A page tree | `@zubra/router`: route table from `'use route'`, nested layouts from `'use layout'` (5.17.0) |
-| Behaviour as blocks, not code | The kit: `catalog`, `cart`, `checkout`, `reserve`; seven components that take plain data and post plain forms |
-| Edits as text edits, formatted | The compiler's request API already answers `format` and `refactor` (extract to component) with edits; `zubra fmt` re-indents and never re-flows (`decisions/formatter.md`) |
+| Behaviour as blocks, not code | The kit: `catalog`, `cart`, `checkout`, `reserve` (among 20 modules); eight components of its own that take plain data, seven of which post plain forms (`order-status` only displays), plus copies of six Zubra UI parts |
+| Edits as text edits, formatted | The compiler's request API answers `formatRange` with one edit and `refactor` (extract to component) with edits; `format` returns the whole file. `zubra fmt` never re-flows text, but it does split a tag wider than 100 columns one attribute per line, and 74 of Zubra UI's 100 files and 5 of the kit's 14 aren't fmt-clean today. No command edits an attribute or exposes element spans |
 | The compiler in a browser | `zubra.wasm` in `@zubra/compiler`; the playground already runs it |
-| The compiler in a native app | Rust crate with a library target; a stable library API is already wanted for open.blog |
+| The compiler in a native app | Rust crate with a library target, tier Supported (may change in a minor, not on crates.io). A stable library API would be new work: open.blog uses the CLI, and no repository asks for the crate |
 | Zubra running in a desktop shell | `examples/desktop/focus-timer` (Electron, strict CSP) |
 
 ## Measured against `decisions/siblings.md`
@@ -29,7 +29,7 @@ The Builder is a tool, not a package with a directive, so the four criteria appl
 1. **It removes glue a compiler can see.** Partly. The glue is hand-assembling pages, props, slots, routes and theme tokens, and the compiler can see all of those from `.zb` files (manifest, `--devtools` source positions, route table). It cannot see script logic, so the Builder does not claim to edit it (see "How far no code goes").
 2. **Platform primitives that exist.** The DOM and an iframe for the preview, `fetch` and the file system for the project, the WebAssembly compiler. No new platform shape is needed.
 3. **The hard, non-UI part is borrowed.** The compiler, formatter and renderer are Zubra's. No AI model, hosting, authentication or payments are built: models stay outside (`zubra mcp` lets the user's own assistant work on the same files), payments are the kit's `pay`. It does not build a visual programming language.
-4. **Nothing from core beyond a hook.** **This is the conditional one.** The Builder needs no directive and no output change. It may need a lossless tree: `decisions/formatter.md` (2026-11-09) says the compiler's parser drops template comments and keeps only start positions, which is why `fmt` has its own scanner. If that is still true, the choice in B1 is a Builder-private scanner (as `fmt` did) or one shared tree in core. If it is core, argue it as a fix that three tools need, not as a Builder feature.
+4. **Nothing from core beyond a hook.** **This is the conditional one.** The Builder needs no directive and no output change. It may need a lossless tree: `decisions/formatter.md` (2026-11-09) says the compiler's parser drops template comments and keeps only start positions, which is why `fmt` has its own scanner. **B0 confirmed this is still true** (`src/parser.rs:716-725`, `src/diagnostic.rs:6-9`). So the choice in B1 is a Builder-private scanner (as `fmt` did) or one shared tree in core. If it is core, argue it as a fix that three tools need, not as a Builder feature.
 
 Corollary from `decisions/learn-through-output.md`: with the Builder uninstalled or never used, a project's compiled output is the same plain HTML and element module. The Builder writes nothing into `.zb` files that only it can read.
 
