@@ -83,6 +83,17 @@ export function bridge({ channel, setup }) {
     }
   }
 
+  // While picking, outline only the innermost marked element under the pointer: what a click
+  // would select.
+  let hovered = null;
+  document.addEventListener('pointerover', (event) => {
+    const target = event.composedPath().find((node) => node instanceof Element && node.hasAttribute('data-zb-at')) ?? null;
+    if (target === hovered) return;
+    hovered?.removeAttribute('data-zb-hover');
+    hovered = target;
+    hovered?.setAttribute('data-zb-hover', '');
+  }, true);
+
   document.addEventListener('click', (event) => {
     if (!picking) return;
     const path = event.composedPath().filter((node) => node instanceof Element);

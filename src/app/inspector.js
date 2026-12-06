@@ -28,7 +28,11 @@ export function renderInspector(container, { doc, element, props, host, onEdit, 
     const value = shownValue(prop, binding);
     const row = make('div', {}, { class: 'prop', 'data-prop': prop.name, 'data-control': prop.control });
     const why = binding.editable ? '' : binding.reason;
-    const description = [prop.type, why].filter(Boolean).join(' · ');
+    // On the component's own host tag the value is the default; elsewhere, say what it would be.
+    const fallback = !host && prop.default !== null ? `default ${prop.default}` : '';
+    const unset = !host && binding.current.kind === 'absent' ? 'not set' : '';
+    const description = [prop.type, host ? 'default' : '', unset, fallback, why].filter(Boolean).join(' · ');
+    row.dataset.state = host ? 'default' : binding.current.kind === 'absent' ? 'unset' : 'set';
     let control;
     if (prop.control === 'choice') {
       const options = prop.choices.map((choice) => ({ value: choice, label: choice === '' ? '(empty)' : choice }));

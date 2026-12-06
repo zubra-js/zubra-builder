@@ -9,7 +9,6 @@ import 'zubra-ui/components/action-button.zb';
 import 'zubra-ui/components/alert-banner.zb';
 import 'zubra-ui/components/empty-state.zb';
 import 'zubra-ui/components/select-field.zb';
-import 'zubra-ui/components/status-badge.zb';
 import 'zubra-ui/components/text-field.zb';
 import 'zubra-ui/components/toggle-switch.zb';
 import 'zubra-ui/components/tool-bar.zb';

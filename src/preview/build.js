@@ -174,7 +174,7 @@ ${(assets.styles ?? []).map((href) => `<link rel="stylesheet" href="${escapeAttr
   html, body { margin: 0; min-height: 100%; background: var(--background, #fff); color: var(--foreground, #111); font-family: ui-sans-serif, system-ui, sans-serif; }
   body { padding: 1rem; box-sizing: border-box; }
   .stage { min-height: calc(100vh - 2rem); box-sizing: border-box; }
-  html[data-zb-picking] [data-zb-at]:hover, html[data-zb-picking] [data-zb-instance]:hover { outline: 1px dashed #6366f1; outline-offset: 1px; }
+  html[data-zb-picking] [data-zb-hover] { outline: 1px dashed #6366f1; outline-offset: 1px; }
 </style>
 <script type="importmap">${inlineJson({ imports })}</script>
 <script>(${bridge.toString()})(${inlineJson({ channel, setup })});</script>

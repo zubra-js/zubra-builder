@@ -2,7 +2,7 @@
 
 A visual editor for [Zubra](https://github.com/zubra-js/zubra) projects, built on [Zubra UI](https://github.com/zubra-js/zubra-ui). It opens a folder of `.zb` files, shows the project running, and turns what you do in the interface into readable edits to those files. You can open the project in your own editor at any point, and nothing in the output depends on the Builder.
 
-**Status:** B0 and the B1 spikes are done; B2 (component mode) is the MVP. See [`plan/roadmap.md`](plan/roadmap.md), the evidence in [`plan/evidence/`](plan/evidence/) and the decisions in [`plan/decisions/`](plan/decisions/).
+**Status:** B0, the B1 spikes and B2 (component mode, the MVP) are done. See [`plan/roadmap.md`](plan/roadmap.md), the evidence in [`plan/evidence/`](plan/evidence/) and the decisions in [`plan/decisions/`](plan/decisions/).
 
 ## Run it
 
