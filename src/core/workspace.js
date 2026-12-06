@@ -1,0 +1,129 @@
+// A workspace: the files the Builder has open, the one way they change (an edit through the
+// pipeline in edit.js), and the history of those changes. The UI and the tests both go through
+// `Workspace.edit`, `undo` and `redo`, so what the tests check is what the UI does.
+import { applyEdit } from './edit.js';
+import { scan } from './scanner.js';
+
+export class Workspace extends EventTarget {
+  /**
+   * @param {object} options
+   * @param {ReturnType<import('./compiler.js').compilerFrom>} options.compiler
+   * @param {Store} options.store where the files live (stores.js)
+   * @param {'if-clean' | 'always' | 'never'} [options.format] when edited lines are laid out
+   */
+  constructor({ compiler, store, format = 'if-clean' }) {
+    super();
+    this.compiler = compiler;
+    this.store = store;
+    this.format = format;
+    this.files = new Map();
+    this.done = [];
+    this.undone = [];
+    this.queue = Promise.resolve();
+  }
+
+  /**
+   * Run changes one after another: an edit made while another is being written starts from the
+   * text that one wrote, never from the text before it.
+   */
+  serial(step) {
+    const run = this.queue.then(step, step);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Every `.zb` file's key in the store. */
+  keys() {
+    return this.store.keys();
+  }
+
+  /** A file's text, read once and then kept in step with every edit. */
+  async read(key) {
+    if (!this.files.has(key)) this.files.set(key, await this.store.read(key));
+    return this.files.get(key);
+  }
+
+  /** A file's scanned document, from the text the workspace holds. */
+  async doc(key) {
+    return scan(await this.read(key));
+  }
+
+  /** Every file the workspace has read, as the compiler's `files`. */
+  async filesFor(keys) {
+    const files = {};
+    for (const key of keys) files[key] = await this.read(key);
+    return files;
+  }
+
+  /**
+   * Make one edit: `make(doc)` returns `{ start, end, text, region? }` for the file as it is now,
+   * or null. The edit goes through the pipeline (edit.js `applyEdit`), the file is written, and
+   * the change goes on the undo stack. Returns `{ changed, formatted, before, after }`.
+   */
+  edit(key, make, label = 'edit') {
+    return this.serial(() => this.#edit(key, make, label));
+  }
+
+  async #edit(key, make, label) {
+    const before = await this.read(key);
+    const edit = make(scan(before));
+    const result = applyEdit(this.compiler, key, before, edit, { format: this.format });
+    if (!result.changed) return { changed: false, formatted: false, before, after: before };
+    await this.store.write(key, result.text, before);
+    this.files.set(key, result.text);
+    this.done.push({ key, before, after: result.text, label });
+    this.undone.length = 0;
+    this.#changed(key, 'edit');
+    return { changed: true, formatted: result.formatted, before, after: result.text };
+  }
+
+  get canUndo() { return this.done.length > 0; }
+  get canRedo() { return this.undone.length > 0; }
+
+  /** Put the last edit's file back as it was. Returns the step, or null. */
+  undo() {
+    return this.serial(() => this.#undo());
+  }
+
+  async #undo() {
+    const step = this.done.at(-1);
+    if (!step) return null;
+    await this.store.write(step.key, step.before, step.after);
+    this.files.set(step.key, step.before);
+    this.undone.push(this.done.pop());
+    this.#changed(step.key, 'undo');
+    return step;
+  }
+
+  /** Make the last undone edit again. Returns the step, or null. */
+  redo() {
+    return this.serial(() => this.#redo());
+  }
+
+  async #redo() {
+    const step = this.undone.at(-1);
+    if (!step) return null;
+    await this.store.write(step.key, step.after, step.before);
+    this.files.set(step.key, step.after);
+    this.done.push(this.undone.pop());
+    this.#changed(step.key, 'redo');
+    return step;
+  }
+
+  /** Forget the held copy of a file (it changed outside the Builder) and its history. */
+  reload(key) {
+    return this.serial(() => this.#reload(key));
+  }
+
+  async #reload(key) {
+    this.files.delete(key);
+    this.done = this.done.filter((step) => step.key !== key);
+    this.undone = this.undone.filter((step) => step.key !== key);
+    await this.read(key);
+    this.#changed(key, 'reload');
+  }
+
+  #changed(key, cause) {
+    this.dispatchEvent(new CustomEvent('change', { detail: { key, cause } }));
+  }
+}

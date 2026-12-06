@@ -62,6 +62,20 @@ export function scanBraced(src, open) {
 
 const MARKUP_OPERATORS = ['&&', '||', '??', '?', ':', '(', '=>', ',', '['];
 
+/**
+ * `trim_end` as Rust has it: Unicode White_Space, which (unlike JavaScript's trimEnd) includes
+ * U+0085 and excludes U+FEFF. The parser decides "markup in braces" on this.
+ */
+const RUST_WHITESPACE = new Set([9, 10, 11, 12, 13, 32, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000]);
+const trimEndRust = (text) => {
+  let end = text.length;
+  while (end > 0 && RUST_WHITESPACE.has(text.charCodeAt(end - 1))) end--;
+  return text.slice(0, end);
+};
+
+/** ASCII-only lower case: the same length as the input, as Rust's to_ascii_lowercase. */
+export const asciiLower = (text) => text.replace(/[A-Z]+/g, (upper) => upper.toLowerCase());
+
 /** Whether the `{` at `open` holds markup (`{c && <x/>}`), as the parser's `markup_in_braces`. */
 function markupInBraces(src, open) {
   let depth = 0;
@@ -79,7 +93,7 @@ function markupInBraces(src, open) {
       if (depth === 0) return false;
       depth--;
     } else if (c === 60 && isAlpha(src.charCodeAt(i + 1))) {
-      const before = src.slice(open + 1, i).trimEnd();
+      const before = trimEndRust(src.slice(open + 1, i));
       if (before === '' || MARKUP_OPERATORS.some((op) => before.endsWith(op))) return true;
     }
     i++;
@@ -104,7 +118,7 @@ function scanMarkupBraces(src, open) {
       continue;
     }
     if (c === 60 && isAlpha(src.charCodeAt(i + 1))) {
-      const before = src.slice(segment, i).trimEnd();
+      const before = trimEndRust(src.slice(segment, i));
       if (before === '' || MARKUP_OPERATORS.some((op) => before.endsWith(op))) {
         i = scanElementExtent(src, i);
         if (i < 0) return -1;
@@ -274,9 +288,10 @@ export function tokenize(src) {
       if (!tag) { bogusToEnd(); break; }
       push('open', i, tag.end, { tag });
       i = tag.end;
-      const lower = tag.name.toLowerCase();
+      const lower = asciiLower(tag.name);
       if (!tag.selfClosing && BODY_ELEMENTS.has(lower)) {
-        const close = src.toLowerCase().indexOf(`</${lower}`, i);
+        // ASCII lower case only: a Unicode lower case can change the length ('İ' is two units).
+        const close = asciiLower(src).indexOf(`</${lower}`, i);
         if (close < 0) { bogusToEnd(); break; }
         if (close > i) push('body', i, close);
         i = close;
@@ -353,7 +368,7 @@ export function scan(src) {
     tokens,
     elements,
     roots,
-    eol: /\r\n|\r|\n/.exec(src)?.[0] === '\r\n' ? '\r\n' : '\n',
+    eol: /\r\n|\r|\n/.exec(src)?.[0] ?? '\n',
     bom: src.charCodeAt(0) === 0xfeff,
     host: roots.find((element) => !BODY_ELEMENTS.has(element.name.toLowerCase())) ?? null,
     script: top('script'),

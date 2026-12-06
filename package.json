@@ -20,6 +20,8 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@zag-js/combobox": "1.47.0",
+    "@zag-js/vanilla": "1.47.0",
     "@zubra/compiler": "6.0.6",
     "@zubra/runtime": "6.0.6",
     "zubra-ui": "github:zubra-js/zubra-ui#8ee30e2"

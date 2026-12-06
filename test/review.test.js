@@ -1,0 +1,130 @@
+// Regressions for the defects the B1 review found (each was reproduced before it was fixed).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { demos } from 'zubra-ui/site/demos.js';
+import { applyEdit, insertAttribute } from '../src/core/edit.js';
+import { bindingOf, propEdit, propsOf, valueFromInput } from '../src/core/props.js';
+import { scan } from '../src/core/scanner.js';
+import { memoryStore } from '../src/core/stores.js';
+import { parseLiteral, printLiteral, readValue, writeValue } from '../src/core/values.js';
+import { Workspace } from '../src/core/workspace.js';
+import { compilePreview, previewDocument, previewModules } from '../src/preview/build.js';
+import { instanceFor } from '../src/app/instance.js';
+import { loadCompiler, root } from './helpers.js';
+
+const compiler = loadCompiler();
+const DOTTED_I = String.fromCodePoint(0x130); // lower-cases to two UTF-16 units
+const NEL = String.fromCodePoint(0x85);
+
+test('a script or style body ends at its close tag whatever Unicode comes before it', () => {
+  for (const src of [
+    `<style>p::after { content: "${DOTTED_I}" }</style>\n<x-a>\n  <p class="a">hi</p>\n</x-a>\n`,
+    `<script>// ${DOTTED_I.repeat(32)}\nlet n = 1;</script>\n<x-a>\n  <p class="a">hi</p>\n</x-a>\n`,
+  ]) {
+    assert.ok(compiler.parses('x.zb', src).ok);
+    const doc = scan(src);
+    assert.equal(doc.host?.name, 'x-a');
+    assert.deepEqual(doc.elements.map((e) => e.name), [src.startsWith('<style') ? 'style' : 'script', 'x-a', 'p']);
+  }
+});
+
+test('markup in braces is recognised after a NEL, as the parser trims it', () => {
+  const src = `<script>let ok = true;</script>\n<x-a>{ok &&${NEL}<b>it's</b>}<p class="q">x</p></x-a>\n`;
+  assert.ok(compiler.parses('x.zb', src).ok);
+  const doc = scan(src);
+  assert.equal(doc.tokens.filter((t) => t.kind === 'bogus').length, 0);
+  assert.deepEqual(doc.elements.map((e) => e.name), ['script', 'x-a', 'p']);
+});
+
+test('a new attribute line in a lone-CR file uses CR', () => {
+  const src = '<x-a>\r  <p\r    class="a"\r    id="b"\r  >hi</p>\r</x-a>\r';
+  const doc = scan(src);
+  assert.equal(doc.eol, '\r');
+  const edit = insertAttribute(doc, doc.elements[1], 'title="t"');
+  assert.equal(edit.text, '\r    title="t"');
+});
+
+test('use sites: text with a character reference is read-only, and `&` is written as a string expression', () => {
+  const child = '<x-card title="t">\n  <b>{title}</b>\n</x-card>\n';
+  const parent = "<script>\n  import './x-card.zb'\n</script>\n<x-page>\n  <x-card title=\"R &amp; D\"></x-card>\n</x-page>\n";
+  const files = { '/x-card.zb': child, '/x-page.zb': parent };
+  const doc = scan(parent);
+  const card = doc.elements.find((e) => e.name === 'x-card');
+  const title = propsOf(compiler.manifest('/x-card.zb', files).declaration).find((p) => p.name === 'title');
+  assert.equal(readValue(parent, card.tag.attrs[0], { useSite: true }).kind, 'expression');
+  assert.equal(bindingOf(doc, card, title, { host: false }).editable, false);
+  // On a fresh use site, a value with `&` goes in as a string expression, which means what it says.
+  const plain = parent.replace(' title="R &amp; D"', '');
+  const plainDoc = scan(plain);
+  const edit = propEdit(plainDoc, plainDoc.elements.find((e) => e.name === 'x-card'), title, 'R & D', { host: false });
+  assert.equal(edit.text, ' title={"R & D"}');
+  assert.equal(writeValue('a & b', { kind: 'none' }, { useSite: false }), '"a & b"', 'host defaults are not decoded: kept as text');
+});
+
+test('use sites: a camelCase spelling of a prop is not the prop', () => {
+  const child = '<x-a foo-bar="d">\n  <b>{fooBar}</b>\n</x-a>\n';
+  const decl = compiler.manifest('/x-a.zb', { '/x-a.zb': child }).declaration;
+  const prop = propsOf(decl).find((p) => p.name === 'fooBar');
+  assert.equal(prop.attribute, 'foo-bar');
+  const parent = scan('<x-p>\n  <x-a fooBar="u"></x-a>\n</x-p>\n');
+  const binding = bindingOf(parent, parent.elements[1], prop, { host: false });
+  assert.equal(binding.editable, false);
+  assert.match(binding.reason, /isn't the prop/);
+});
+
+test('numbers: non-finite values are refused, not written as null', () => {
+  assert.deepEqual(valueFromInput({ control: 'number' }, 'Infinity'), { error: 'a finite number' });
+  assert.deepEqual(valueFromInput({ control: 'number' }, '1e999'), { error: 'a finite number' });
+  assert.throws(() => printLiteral(Infinity), RangeError);
+  assert.equal(parseLiteral('1e999').ok, false);
+  assert.equal(printLiteral(-0), '-0');
+});
+
+test('a __proto__ key is not a literal the Builder reads', () => {
+  assert.equal(parseLiteral('{ __proto__: [1] }').ok, false);
+  assert.equal(parseLiteral('{ "__proto__": { a: 1 } }').ok, false);
+});
+
+test('edits made back to back both land, in order, with their undo steps', async () => {
+  const key = '/a.zb';
+  const store = memoryStore({ [key]: '<x-a>\n  <p class="a" id="b">hi</p>\n</x-a>\n' });
+  const workspace = new Workspace({ compiler, store });
+  await workspace.read(key);
+  const set = (name, value) => (doc) => ({ ...doc.elements[1].tag.attrs.find((a) => doc.src.slice(a.name.start, a.name.end) === name).value, text: `"${value}"`, start: doc.elements[1].tag.attrs.find((a) => doc.src.slice(a.name.start, a.name.end) === name).value.start, end: doc.elements[1].tag.attrs.find((a) => doc.src.slice(a.name.start, a.name.end) === name).value.end });
+  const results = await Promise.allSettled([workspace.edit(key, set('class', 'x')), workspace.edit(key, set('id', 'y'))]);
+  assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'fulfilled']);
+  assert.equal(store.peek(key), '<x-a>\n  <p class="x" id="y">hi</p>\n</x-a>\n');
+  assert.equal(workspace.done.length, 2);
+  await workspace.undo();
+  await workspace.undo();
+  assert.equal(store.peek(key), '<x-a>\n  <p class="a" id="b">hi</p>\n</x-a>\n');
+});
+
+test('the preview: modules the compiler won\'t join run as separate modules', () => {
+  const files = {
+    '/x-a.zb': "<script>\n  import { id as label } from '@zubra/runtime'\n  import './x-b.zb'\n  const v = label\n</script>\n<x-a>\n  <x-b></x-b>\n</x-a>\n",
+    '/x-b.zb': "<script>\n  import { hasSlot as label } from '@zubra/runtime'\n  const w = label('x')\n</script>\n<x-b>\n  <p>b</p>\n</x-b>\n",
+  };
+  const compiled = compilePreview(compiler, files, '/x-a.zb');
+  assert.ok(compiled.ok);
+  assert.equal(compiler.join('__builder/preview.js', compiled.modules).ok, false, 'join refuses these');
+  const modules = previewModules(compiler, compiled.modules);
+  assert.equal(modules.length, 2);
+  for (const code of modules) assert.doesNotMatch(code, /import\s+["']\.\//);
+});
+
+test('the preview: module text is never rewritten for an inline script', () => {
+  const code = 'const strip = (s) => s.replace(/<!--[^]*?-->/gu, ""); const tag = String.raw`</script>`;';
+  const html = previewDocument({ modules: [code], instance: { tag: 'x-a', at: '0:0' }, assets: { origin: 'http://localhost', runtime: {}, styles: [] }, channel: 'c' });
+  const src = /<script type="module" src="([^"]+)"/.exec(html)[1].replace(/&amp;/g, '&');
+  assert.equal(decodeURIComponent(src.slice(src.indexOf(',') + 1)), code);
+  assert.doesNotMatch(html.slice(html.indexOf('<body>')), /<!--/);
+});
+
+test('the preview: demo content fills a default that is only a placeholder object', () => {
+  const src = readFileSync(join(root, 'node_modules', 'zubra-ui', 'components', 'chat-message.zb'), 'utf8');
+  const instance = instanceFor(scan(src), demos['chat-message']);
+  assert.ok('message' in instance.props, JSON.stringify(Object.keys(instance.props)));
+});

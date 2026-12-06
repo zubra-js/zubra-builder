@@ -66,3 +66,22 @@ export function filesFor(dir, key, override = {}) {
   visit(key);
   return files;
 }
+
+const SCRIPT_IMPORT = /\b(?:import\s*|(?:import|export)\s[^;'"]*?\bfrom\s*)['"](\.{1,2}\/[^'"]+\.m?js)['"]/g;
+
+/** The `.js` and `.mjs` files a set of components import, from disk, as the Builder gathers them. */
+export function scriptsFor(dir, files) {
+  const extras = {};
+  const visit = (from, text) => {
+    for (const match of text.matchAll(SCRIPT_IMPORT)) {
+      const key = posix.normalize(posix.join(posix.dirname(from), match[1]));
+      if (key in extras || key.replace(/\.js$/, '.zb') in files) continue;
+      const path = join(dir, ...key.split('/'));
+      if (!existsSync(path)) continue;
+      extras[key] = readFileSync(path, 'utf8');
+      visit(key, extras[key]);
+    }
+  };
+  for (const [key, text] of Object.entries(files)) visit(key, text);
+  return extras;
+}

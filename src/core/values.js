@@ -11,12 +11,16 @@
  * - `{ kind: 'literal', value }`: a `{…}` holding a literal
  * - `{ kind: 'expression', text }`: anything else, read-only
  */
-export function readValue(src, attr) {
+export function readValue(src, attr, { useSite = false } = {}) {
   if (!attr.value) return { kind: 'none' };
   const { kind, inner } = attr.value;
   const text = src.slice(inner.start, inner.end);
   if (kind === '"' || kind === "'") {
-    return text.includes('{') ? { kind: 'expression', text: src.slice(attr.value.start, attr.value.end) } : { kind: 'text', value: text, quote: kind };
+    // On a tag that uses a component the compiler decodes character references (`&amp;`) before
+    // the value reaches the prop; on the host tag it doesn't. Text with `&` on a use site would
+    // show one thing and mean another, so it is read-only there.
+    if (text.includes('{') || (useSite && text.includes('&'))) return { kind: 'expression', text: src.slice(attr.value.start, attr.value.end) };
+    return { kind: 'text', value: text, quote: kind };
   }
   if (kind === '{') {
     const parsed = parseLiteral(text);
@@ -29,10 +33,12 @@ export function readValue(src, attr) {
  * The text that puts `value` in an attribute's value slot (quotes or braces included), keeping
  * the form the attribute already has where the value allows it.
  */
-export function writeValue(value, current = { kind: 'none' }) {
+export function writeValue(value, current = { kind: 'none' }, { useSite = false } = {}) {
   if (typeof value === 'string') {
     if (current.kind === 'literal' && typeof current.value === 'string') return `{${printLiteral(value)}}`;
-    const quotable = !/[{}\r\n]/.test(value);
+    // On a use site, `&` in quoted text would be decoded as a character reference: a string
+    // expression means exactly what it says.
+    const quotable = !/[{}\r\n]/.test(value) && !(useSite && value.includes('&'));
     const preferred = current.kind === 'text' ? current.quote : '"';
     if (quotable && !value.includes(preferred)) return `${preferred}${value}${preferred}`;
     const other = preferred === '"' ? "'" : '"';
@@ -58,7 +64,10 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 export function printLiteral(value) {
   if (value === undefined) return 'undefined';
   if (value === null || typeof value === 'boolean') return String(value);
-  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'null';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new RangeError(`${value} has no literal form`);
+    return Object.is(value, -0) ? '-0' : String(value);
+  }
   if (typeof value === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(printLiteral).join(', ')}]`;
   const entries = Object.entries(value).map(([k, v]) => `${IDENTIFIER.test(k) ? k : JSON.stringify(k)}: ${printLiteral(v)}`);
@@ -124,6 +133,8 @@ export function parseLiteral(text) {
           key = match[0];
           i += key.length;
         }
+        // `__proto__` would set the prototype instead of a key: not a value the Builder reads.
+        if (key === '__proto__') fail();
         space();
         if (text[i] !== ':') fail();
         i++;
@@ -138,7 +149,12 @@ export function parseLiteral(text) {
     if (!match) fail();
     i += match[0].length;
     const word = match[0];
-    return word === 'true' ? true : word === 'false' ? false : word === 'null' ? null : word === 'undefined' ? undefined : Number(word);
+    if (word === 'true' || word === 'false') return word === 'true';
+    if (word === 'null') return null;
+    if (word === 'undefined') return undefined;
+    const number = Number(word);
+    if (!Number.isFinite(number)) fail(); // `1e999` can't be written back as it was
+    return number;
   };
   try {
     const result = value();

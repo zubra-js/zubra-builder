@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zubra Builder</title>
+</head>
+<body>
+  <header class="bar">
+    <strong class="brand">Zubra Builder</strong>
+    <span id="title" class="title"></span>
+    <select-field id="component" class="pick" label="Zubra UI component" placeholder="Open a component…"></select-field>
+    <action-button id="open-folder" variant="outline" size="sm">Open folder…</action-button>
+    <tool-bar label="History" class="history">
+      <action-button id="undo" variant="ghost" size="sm" disabled>Undo</action-button>
+      <action-button id="redo" variant="ghost" size="sm" disabled>Redo</action-button>
+    </tool-bar>
+    <toggle-switch id="picking" label="Select in preview" checked></toggle-switch>
+    <action-button id="save-as" variant="ghost" size="sm" hidden>Save as…</action-button>
+  </header>
+  <main class="panes">
+    <nav id="files-pane" class="files" hidden aria-label="Files">
+      <tree-view id="files" label="Files"></tree-view>
+    </nav>
+    <section class="preview" aria-label="Preview">
+      <alert-banner id="problems" variant="danger" hidden></alert-banner>
+      <div id="preview-host" class="preview-host">
+        <empty-state heading="Open a component">Pick a Zubra UI component above, or open a folder of .zb files. The Builder shows it running, and every change you make is a readable edit to its file.</empty-state>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+    <aside class="inspector" aria-label="Inspector">
+      <h2 id="selected">Nothing selected</h2>
+      <p id="where" class="where"></p>
+      <div id="props" class="props"></div>
+    </aside>
+  </main>
+  <script type="module" src="/src/app/main.js"></script>
+</body>
+</html>

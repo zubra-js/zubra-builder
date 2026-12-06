@@ -1,12 +1,13 @@
 // Edits: every Builder action is a `{ start, end, text }` splice on a file's text, made where the
 // text says it should go, and then run through the compiler's own formatter over the lines it
 // touched (plan/decisions/0001).
+import { asciiLower } from './scanner.js';
 import { readValue, sameValue, writeValue } from './values.js';
 
 /** An element's attribute by name (case-insensitive), or null. */
 export function findAttribute(src, element, name) {
-  const lower = name.toLowerCase();
-  return element.tag.attrs.find((attr) => !attr.spread && src.slice(attr.name.start, attr.name.end).toLowerCase() === lower) ?? null;
+  const lower = asciiLower(name);
+  return element.tag.attrs.find((attr) => !attr.spread && asciiLower(src.slice(attr.name.start, attr.name.end)) === lower) ?? null;
 }
 
 /**
@@ -16,18 +17,18 @@ export function findAttribute(src, element, name) {
  * Returns `{ edit: null, readOnly }` when the current value is an expression the Builder won't
  * replace.
  */
-export function setAttribute(doc, element, name, value) {
+export function setAttribute(doc, element, name, value, { useSite = false } = {}) {
   const { src } = doc;
   const attr = findAttribute(src, element, name);
   if (attr) {
-    const current = readValue(src, attr);
+    const current = readValue(src, attr, { useSite });
     if (current.kind === 'expression') return { edit: null, readOnly: true };
     if ((current.kind === 'text' || current.kind === 'literal') && sameValue(current.value, value)) return { edit: null };
-    const text = writeValue(value, current);
+    const text = writeValue(value, current, { useSite });
     if (current.kind === 'none') return { edit: { start: attr.name.end, end: attr.name.end, text: `=${text}`, region: tagRegion(element) } };
     return { edit: { start: attr.value.start, end: attr.value.end, text, region: tagRegion(element) } };
   }
-  return { edit: insertAttribute(doc, element, `${name}=${writeValue(value)}`) };
+  return { edit: insertAttribute(doc, element, `${name}=${writeValue(value, undefined, { useSite })}`) };
 }
 
 /** The edit that removes attribute `name` with the whitespace before it, or null if absent. */
