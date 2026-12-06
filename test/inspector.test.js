@@ -37,6 +37,15 @@ test('rows: controls, values, defaults and states, on a host tag and on a tag th
   assert.equal(use.label.resettable, false);
 });
 
+test('rows: a choice written with a value outside its type shows that value, marked', () => {
+  const src = '<script lang="ts">\n  declare const tone: "plain" | "loud"\n</script>\n<x-badge tone="weird">\n  <b>{tone}</b>\n</x-badge>\n';
+  const props = propsOf(compiler.manifest('/x-badge.zb', { '/x-badge.zb': src }).declaration);
+  const doc = scan(src);
+  const tone = inspectorRows(doc, doc.host, props, true).find((row) => row.name === 'tone');
+  assert.equal(tone.value, 'weird');
+  assert.deepEqual(tone.choices, [{ value: 'weird', label: 'weird (not one of its values)' }, { value: 'plain', label: 'plain' }, { value: 'loud', label: 'loud' }]);
+});
+
 test('rows: a refused value shows its message on its row only', () => {
   const src = '<x-a count={1} label="">\n  <b>{count}</b>\n</x-a>\n';
   const props = propsOf(compiler.manifest('/x-a.zb', { '/x-a.zb': src }).declaration);

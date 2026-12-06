@@ -12,6 +12,7 @@
   @fires redo - Redo was pressed.
   @fires pickingchange - "Select in preview" was switched; `detail` is whether it is on.
   @fires saveas - Save as… was pressed.
+  @fires variantschange - "Show variants" was switched; `detail` is whether it is on.
 -->
 <script>
   import { emit } from '@zubra/runtime'
@@ -52,6 +53,7 @@
       <action-button id="redo" variant="ghost" size="sm" disabled={!canRedo} onpointerdown={() => emit('historypress')} onclick={() => emit('redo')}>Redo</action-button>
     </tool-bar>
     <toggle-switch id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
+    <toggle-switch id="variants" label="Show variants" checked={false} oncheckedchange={(event) => emit('variantschange', event.detail)}></toggle-switch>
     <action-button zb-if={library} id="save-as" variant="ghost" size="sm" onclick={() => emit('saveas')}>Save as…</action-button>
   </header>
   <main class="panes">

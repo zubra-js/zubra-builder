@@ -82,6 +82,11 @@ test('numbers: non-finite values are refused, not written as null', () => {
   assert.equal(printLiteral(-0), '-0');
 });
 
+test('a number with a leading zero is not a literal: in a module it is a syntax error', () => {
+  for (const text of ['010', '08', '09.5', '-010', '00', '[1, 07]', '{ 01: 1 }']) assert.equal(parseLiteral(text).ok, false, text);
+  for (const [text, value] of [['0', 0], ['-0.5', -0.5], ['0.25', 0.25], ['10', 10], ['0e3', 0], ['.5', 0.5], ['{ 0: 1, 10: 2 }', { 0: 1, 10: 2 }]]) assert.deepEqual(parseLiteral(text), { ok: true, value }, text);
+});
+
 test('a __proto__ key is not a literal the Builder reads', () => {
   assert.equal(parseLiteral('{ __proto__: [1] }').ok, false);
   assert.equal(parseLiteral('{ "__proto__": { a: 1 } }').ok, false);

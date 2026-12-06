@@ -36,8 +36,11 @@ export function changedLines(before, after) {
   return a.flatMap((line, i) => (line === b[i] ? [] : [[line, b[i]]]));
 }
 
-/** Write `files` into a fresh folder of the private file system and open it in the Builder. */
-export async function openFolder(page, files) {
+/**
+ * Write `files` into a fresh folder of the private file system and open it in the Builder. Waits
+ * for the preview unless `{ preview: false }` (a file that doesn't compile has none).
+ */
+export async function openFolder(page, files, { preview = true } = {}) {
   await page.evaluate(async (files) => {
     const root = await navigator.storage.getDirectory();
     for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
@@ -52,7 +55,7 @@ export async function openFolder(page, files) {
     }
     await window.zubraBuilder.openDirectory(project);
   }, files);
-  return previewReady(page);
+  return preview ? previewReady(page) : page.frameLocator('#preview');
 }
 
 /** A file's text as stored in the private file system. */

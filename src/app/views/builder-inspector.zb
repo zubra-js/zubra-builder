@@ -1,12 +1,14 @@
 <!--
   The Builder's inspector: the selected tag, where it is written, and one Zubra UI control per
   prop. It only shows and reports; the Builder decides what a change means (src/app/main.js).
+  Below them, how to use the opened component: a snippet and, for Zubra UI, the command that adds it.
   @fires propedit - A prop's control was committed; `detail` is `{ name, input }`, the control's raw value.
   @fires propreset - A prop's Reset was pressed; `detail` is the prop's name.
 -->
 <script>
   import { emit } from '@zubra/runtime'
   import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/copy-button.zb'
   import 'zubra-ui/components/select-field.zb'
   import 'zubra-ui/components/text-field.zb'
   import 'zubra-ui/components/toggle-switch.zb'
@@ -20,8 +22,15 @@
   .props { display: grid; gap: 0.9rem; }
   .prop { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0.5rem; }
   .note { margin: 0; color: var(--muted-foreground); }
+  .usage { display: grid; gap: 0.5rem; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+  .usage h3 { margin: 0; font-size: 0.95rem; }
+  .usage p { margin: 0; color: var(--muted-foreground); font-size: 0.85rem; }
+  .usage pre { margin: 0; padding: 0.6rem 0.75rem; overflow-x: auto; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--muted); font: 0.8rem/1.45 ui-monospace, monospace; white-space: pre; }
+  .usage copy-button { justify-self: start; }
+  .install { display: grid; gap: 0.5rem; }
+  .install pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
-<builder-inspector heading="Nothing selected" location="Click an element in the preview." file="" line={0} tag="" rows={[]} note="">
+<builder-inspector heading="Nothing selected" location="Click an element in the preview." file="" line={0} tag="" rows={[]} note="" usage="" install="" usage-from="">
   <h2 id="selected">{heading}</h2>
   <p id="where" class="where" data-file={file || null} data-line={line ? String(line) : null}>{location}</p>
   <div id="props" class="props" data-for={tag || null}>
@@ -44,4 +53,15 @@
       </div>
     </zb-each>
   </div>
+  <section zb-if={usage} id="usage" class="usage" aria-label="Use it">
+    <h3>Use it</h3>
+    <div zb-if={install} class="install">
+      <p>Add it to a project:</p>
+      <pre id="install">{install}</pre>
+      <copy-button value={install} label="Copy command"></copy-button>
+    </div>
+    <p>{usageFrom}</p>
+    <pre id="snippet">{usage}</pre>
+    <copy-button value={usage} label="Copy snippet"></copy-button>
+  </section>
 </builder-inspector>

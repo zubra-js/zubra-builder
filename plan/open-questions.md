@@ -53,3 +53,19 @@ The preview fills a prop from Zubra UI's demo (`site/demos.js`) only where the f
 
 - **Chosen:** as described.
 - **Alternative:** show the demo exactly, and show edited defaults only in the inspector.
+
+### Q8. The roadmap's component mode, against the brief's MVP
+
+The roadmap's component mode reads: "edit props from the manifest, see every variant, change theme tokens, and either write into the project or copy the usage snippet or `shadcn add` command." The brief's MVP names props, the preview, selection, edits and undo; it puts the theme panel (B3) out of scope.
+
+- **Chosen:**
+  - **Built:** every variant ("Show variants": an instance per value of each prop with a fixed set of values); writing into the project (**Save as…**); the usage snippet and, for a Zubra UI component, its `npx shadcn add` command (from Zubra UI's registry, `r/src/<name>.json`), each with a copy button.
+  - **Left for B3:** changing theme tokens.
+- **Question:** should variants also cover boolean props, or combinations of props? Today it is one instance per value of each fixed-value prop, the others at their defaults.
+
+### Q9. A preview that navigates itself
+
+The preview's policy stops everything the page loads from reaching another server. It can't stop the page navigating itself (`location.href = 'https://…?data'`), and nothing in a browser lets the embedding page stop it for a sandboxed frame that runs scripts. The Builder stops listening once the preview has navigated, but that one request has gone out.
+
+- **Chosen:** documented (ADR 0001, decision 5). In the web Builder, the folder is one the user picked in their own browser (Q4).
+- **For B6:** the desktop wrapper can refuse any navigation of the preview in its own handler (Electron's `will-navigate`, WebView2's `NavigationStarting`, Tauri's `on_navigation`).

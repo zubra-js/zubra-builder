@@ -46,5 +46,5 @@ test('B1c: one prop edit is a one-line diff, and the preview reloads with it', a
   const preview = await previewReady(page);
   expect(await first.evaluate((frame) => frame.isConnected)).toBe(false);
   await expect(preview.locator('status-badge span').first()).toHaveClass(/badge-danger/);
-  await expect(page.locator('#status')).toHaveText('Wrote /components/status-badge.zb: variant, 1 line changed.');
+  await expect(page.locator('#status')).toHaveText('Wrote /components/status-badge.zb in the in-memory copy (Save as… keeps it): variant, 1 line changed.');
 });

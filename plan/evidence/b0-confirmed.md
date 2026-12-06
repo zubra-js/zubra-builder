@@ -123,6 +123,10 @@ The commit after each path is the last commit that touched it (`git log -1 --for
 
   In the 79 files, long tags would be split one attribute per line. Running `fmt` over a whole file after an edit would rewrite lines the user never touched (see decision 0001).
 
+  **The files**, listed by comparing each file with the compiler's `format` of it (`@zubra/compiler` 6.0.6; zubra-ui `8ee30e2`, kit `a4fcea5`). All are under `components/`.
+  - zubra-ui (74): `action-button.zb`, `alert-banner.zb`, `alert-dialog.zb`, `backdrop-pattern.zb`, `chat-message.zb`, `check-box.zb`, `choice-cards.zb`, `code-input.zb`, `color-picker.zb`, `color-swatches.zb`, `command-palette.zb`, `context-menu.zb`, `copy-button.zb`, `dashboard-shell.zb`, `data-table.zb`, `date-field.zb`, `date-range.zb`, `divider-line.zb`, `donut-chart.zb`, `dropdown-menu.zb`, `file-drop.zb`, `flip-card.zb`, `image-gallery.zb`, `kanban-column.zb`, `line-chart.zb`, `live-pill.zb`, `marquee-strip.zb`, `menu-bar.zb`, `message-composer.zb`, `meter-bar.zb`, `modal-dialog.zb`, `money-input.zb`, `nav-bar.zb`, `newsletter-signup.zb`, `page-nav.zb`, `password-field.zb`, `popover-panel.zb`, `pricing-block.zb`, `progress-bar.zb`, `progress-ring.zb`, `quantity-stepper.zb`, `radio-group.zb`, `range-slider.zb`, `reel-layout.zb`, `search-field.zb`, `segmented-control.zb`, `select-field.zb`, `settings-block.zb`, `shimmer-button.zb`, `side-nav.zb`, `side-sheet.zb`, `sidebar-layout.zb`, `signin-block.zb`, `skeleton-block.zb`, `slide-carousel.zb`, `sortable-list.zb`, `split-panel.zb`, `spotlight-card.zb`, `star-rating.zb`, `step-indicator.zb`, `streak-grid.zb`, `switcher-layout.zb`, `tab-list.zb`, `tag-input.zb`, `text-field.zb`, `tilt-card.zb`, `time-field.zb`, `toast-region.zb`, `toggle-switch.zb`, `tool-bar.zb`, `tool-tip.zb`, `tree-view.zb`, `typing-text.zb`, `word-rotate.zb`.
+  - kit (5): `action-button.zb`, `alert-banner.zb`, `pay-button.zb`, `step-indicator.zb`, `text-field.zb`.
+
 ## 7. The compiler in a browser
 
 **Claimed:** `zubra.wasm` in `@zubra/compiler`; the playground already runs it.
@@ -154,5 +158,5 @@ The commit after each path is the last commit that touched it (`git log -1 --for
 - **It is an Electron app:** `package.json` pins `electron` 45.2.3.
 - **The renderer is sandboxed:** `main.js:39-43` sets `contextIsolation: true`, `sandbox: true` and `nodeIntegration: false`.
 - **The CSP is strict.** `static/index.html:6` (`31063ff2`) sets `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'`.
-- **It runs Zubra:** three `.zb` components, bundled with `@zubra/unplugin`'s esbuild plugin.
+- **It runs Zubra:** four `.zb` components (`focus-timer`, `progress-ring`, `segmented-control`, `session-log`), bundled with `@zubra/unplugin`'s esbuild plugin.
 - **It is tested:** `test/app.test.js:41` (`4ad513b6`) checks the sandbox and the CSP with Playwright's Electron support. CI runs it (`.github/workflows/ci.yml:569-591`).

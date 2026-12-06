@@ -27,7 +27,7 @@ The Builder lives in `zubra-js/zubra-builder`, ISC like the others. It depends o
 - **Edited lines are formatted with the compiler's own formatter** (`formatRange`), but only if those lines were already fmt-clean before the edit.
   - Lines the author left unformatted stay as written.
   - The alternative, formatting whatever an edit touches, would turn a one-attribute change in most Zubra UI files into a ten-line diff. This choice is listed in `plan/open-questions.md`.
-- **Line endings, a byte-order mark and indentation are kept as found.** On this machine every `.zb` file is checked out with CRLF.
+- **Line endings, a byte-order mark and indentation are kept as found.** The corpus is checked out with LF here; the browser test edits a CRLF file, and only one line of it changes.
 - **What the Builder never changes:**
   - `<script>` and `<style>` bodies;
   - comments;
@@ -36,7 +36,7 @@ The Builder lives in `zubra-js/zubra-builder`, ISC like the others. It depends o
 
   These show as read-only, with their file and line.
 - **Unknown is not an error.** Markup the scanner can't place becomes an opaque region. It is kept byte for byte and never blocks opening a file.
-- **The test of all this** is the corpus round-trip in `test/corpus.test.js` (B1a). It runs over every `.zb` file in zubra, zubra-ui and the kit. Each file must come back byte-identical through the scanner, through a no-op edit on every attribute, and through an edit followed by its undo. It must also compile to the same output.
+- **The test of all this** is the corpus round-trip in `test/corpus.test.js` (B1a). It runs over every `.zb` file in zubra, zubra-ui and the kit. Each file must come back byte-identical through the scanner, through a no-op edit on every attribute, and through an edit followed by a second edit that puts the old value back. (The undo itself is checked by `test/components.test.js` and the browser tests.) It must also compile to the same output.
 
 ### 3. No AI in the Builder
 
@@ -48,9 +48,9 @@ The Builder runs no model and calls no model service. A user who wants an assist
 
 **Why a scanner here, for now:**
 - The compiler's AST can't be used. Nodes carry a start `{line, column}` and no end. Comments are dropped. Directives and attribute sugar are lowered, so the tree no longer mirrors the text.
-- `zubra fmt` and `refactor` already share a byte-exact scanner inside the crate (`format::pieces`), but it is `pub(crate)` and not reachable from the request API.
+- The crate already has a byte-exact scanner: `fmt` uses `format::scan`, and `refactor` uses `format::pieces`, which is built on it. Both are `pub(crate)` and not reachable from the request API.
 
-**Why core later:** "prefer core if two other tools gain" is already met, because `fmt` and `refactor` both use `pieces`. The core change is to expose it, not to build a new tree. That request is in `plan/upstream-requests.md`. When it lands, the Builder's scanner becomes a fallback and the corpus test checks that the two agree.
+**Why core later:** "prefer core if two other tools gain" is already met, because `fmt` and `refactor` both stand on `scan`. The core change is to expose it, not to build a new tree. That request is in `plan/upstream-requests.md`. When it lands, the Builder's scanner becomes a fallback and the corpus test checks that the two agree.
 
 **What keeps the private scanner honest:** the scanner's own check that its tokens join back to the exact input, and the corpus round-trip. B1a's result is in `plan/evidence/b1-spikes.md`.
 
@@ -60,8 +60,14 @@ A project is code that runs. The preview is held off from the Builder in these w
 
 - **Separate document.** The preview is an `<iframe sandbox="allow-scripts">` loaded from `srcdoc`. Its modules are `data:` URLs, and its runtime comes from the dev server's `/__preview/` folders.
   - It has no `allow-same-origin`, so it runs at an opaque origin. It can't read the Builder's DOM, storage, cookies or file handles.
-  - Its document starts with a Content Security Policy that blocks network access other than the runtime's module files.
+  - Its document starts with a Content Security Policy:
+    - scripts, styles, images, fonts and media may come only from the Builder's own `/__preview/` files (the runtime, the theme, the vendor packages), or from `data:` and `blob:` URLs;
+    - `connect-src` and `form-action` are `'none'`.
+
+    So nothing the page loads can carry data to another server, not even an image URL (`e2e/security.spec.js`).
+  - **What the policy can't stop:** the page navigating itself (`location.href = 'https://…?data'`). No browser lets the embedding page refuse that for a sandboxed frame that runs scripts. The Builder stops listening to a preview that has navigated, but the request has gone out by then. In the web Builder the protection is that the user opened the folder themselves. The B6 wrapper can refuse the navigation in its own handler (open question Q9).
 - **Messages.** It reaches the Builder only by `postMessage`. The Builder accepts a message only if `event.source` is the preview's own window and the message is one of a fixed set of shapes (`ready`, `select`, `error`), each checked field by field.
+  - None of them changes a file. Undo and redo can't be asked for from the preview: after a click in it, the Builder takes the keyboard focus back, so Ctrl+Z is a key press in the Builder's own window.
   - A preview that navigates away from the document the Builder wrote is no longer listened to.
   - A select message carries a file index and an offset. The Builder treats them as untrusted lookups into its own model: an unknown file or an offset that isn't an element start selects nothing.
 - **Dev server.** The preview's runtime and module files are served from fixed folders, with `Access-Control-Allow-Origin: *` on those paths only. Vite's own routes, `/@fs/` among them, keep Vite's default CORS policy. That policy refuses the preview's `null` origin.

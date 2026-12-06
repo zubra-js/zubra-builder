@@ -128,7 +128,7 @@ export function parseLiteral(text) {
         let key;
         if (text[i] === '"' || text[i] === "'") key = string();
         else {
-          const match = /^(?:[A-Za-z_$][\w$]*|\d+)/.exec(text.slice(i));
+          const match = /^(?:[A-Za-z_$][\w$]*|0|[1-9]\d*)(?![\w$])/.exec(text.slice(i));
           if (!match) fail();
           key = match[0];
           i += key.length;
@@ -145,7 +145,8 @@ export function parseLiteral(text) {
         fail();
       }
     }
-    const match = /^(?:-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|true|false|null|undefined)(?![\w$.])/.exec(text.slice(i));
+    // No leading zero (`010`, `08`): in a module, which is strict, that is a syntax error.
+    const match = /^(?:-?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|true|false|null|undefined)(?![\w$.])/.exec(text.slice(i));
     if (!match) fail();
     i += match[0].length;
     const word = match[0];

@@ -27,7 +27,13 @@ export function inspectorRows(doc, element, props, host, errors = {}) {
       binding.editable ? '' : binding.reason,
     ].filter(Boolean).join(' · ');
     const row = { name: prop.name, control: prop.control, state, description, editable: binding.editable, resettable: !host && Boolean(binding.attr) && binding.editable, error: errors[prop.name] ?? '' };
-    if (prop.control === 'choice') return { ...row, choices: prop.choices.map((choice) => ({ value: choice, label: choice === '' ? '(empty)' : choice })), value: String(value ?? '') };
+    if (prop.control === 'choice') {
+    const choices = prop.choices.map((choice) => ({ value: choice, label: choice === '' ? '(empty)' : choice }));
+    // A value written that isn't one of its type's (the compiler takes it): shown as written, not
+    // as a blank choice.
+    if (typeof value === 'string' && !prop.choices.includes(value)) choices.unshift({ value, label: `${value} (not one of its values)` });
+    return { ...row, choices, value: String(value ?? '') };
+  }
     if (prop.control === 'boolean') return { ...row, value: Boolean(value) };
     const text = prop.control === 'literal' ? literalText(value) : value === undefined || value === null ? '' : String(value);
     return { ...row, value: text, inputType: prop.control === 'number' ? 'number' : 'text', lines: prop.control === 'literal' && text.length > 40 ? 3 : 0 };

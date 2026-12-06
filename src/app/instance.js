@@ -30,6 +30,20 @@ export function emptyDefaults(doc) {
   return empty;
 }
 
+/** A demo value that names a file of Zubra UI's site (`gallery/gallery.json`): not in the package, so not in the preview. */
+const siteFile = (value) => typeof value === 'string' && /^(?![a-z]+:|\/)[^\s]+\.json$/i.test(value);
+
+/** A placeholder photo: an SVG `data:` URL, which the preview's Content Security Policy allows. */
+const photo = (hue, width, height, alt) => ({
+  src: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="hsl(${hue} 45% 62%)"/><circle cx="${width * 0.7}" cy="${height * 0.3}" r="${Math.min(width, height) / 8}" fill="hsl(${hue} 70% 88%)"/></svg>`)}`,
+  alt, width, height, caption: alt,
+});
+
+/** Demo content the Builder adds where Zubra UI's demo needs a file of its site. */
+const BUILDER_DEMOS = {
+  'image-gallery': { props: { items: [photo(200, 640, 420, 'Sample photo 1'), photo(28, 420, 560, 'Sample photo 2'), photo(140, 600, 400, 'Sample photo 3'), photo(270, 480, 480, 'Sample photo 4')] } },
+};
+
 /**
  * The preview instance for the component in `doc`: `{ tag, at, attrs, props, html, opener,
  * trigger }`. `demo` is Zubra UI's demo for that tag (site/demos.js), or undefined.
@@ -39,8 +53,9 @@ export function instanceFor(doc, demo, fileIndex = 0) {
   const at = `${fileIndex}:${doc.host?.start ?? 0}`;
   if (!demo) return { tag, at, attrs: {}, props: {}, html: '' };
   const empty = emptyDefaults(doc);
-  const attrs = Object.fromEntries(Object.entries(demo.attrs ?? {}).filter(([name]) => empty.has(kebab(name))));
-  const props = Object.fromEntries(Object.entries(demo.props ?? {}).filter(([name]) => empty.has(kebab(name))));
+  const extra = BUILDER_DEMOS[tag] ?? {};
+  const attrs = Object.fromEntries(Object.entries(demo.attrs ?? {}).filter(([name, value]) => empty.has(kebab(name)) && !siteFile(value)));
+  const props = Object.fromEntries(Object.entries({ ...demo.props, ...extra.props }).filter(([name]) => empty.has(kebab(name))));
   return {
     tag,
     at,

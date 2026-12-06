@@ -16,8 +16,12 @@ Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files
 - **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props.
 - **Edit:** change a prop in the inspector. Each change is written back to the file as a minimal edit.
 - **Undo and redo:** the buttons, or Ctrl+Z and Ctrl+Shift+Z.
+- **Variants:** **Show variants** adds an instance of the component for each value of each prop with a fixed set of values.
+- **Use it:** the inspector ends with a snippet that imports and uses the component and, for a Zubra UI component, the `npx shadcn add` command that adds it to a project.
 
-A component opened by name is an in-memory copy of Zubra UI; **Save as…** writes it to a file.
+A component opened by name is an in-memory copy of Zubra UI; **Save as…** writes it to a file, and leaving the page with an edit not undone asks first.
+
+A folder's components may import Zubra UI as a package (`import 'zubra-ui/components/x.zb'`): the preview reads it from the folder's `node_modules`, or uses the Builder's own Zubra UI if the folder has none.
 
 ## How it works
 

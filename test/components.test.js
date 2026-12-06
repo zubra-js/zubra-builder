@@ -1,6 +1,7 @@
 // B2's acceptance: every Zubra UI component opens in the Builder, and a scripted test edits each of
-// its props through the code path the UI uses (Workspace.edit with propEdit, as the inspector's
-// onEdit does), then passes the round-trip and compile checks.
+// its props through the code path the UI uses, then passes the round-trip and compile checks. That
+// path is the controller's onPropEdit (src/app/main.js): the control's input, as the inspector sends
+// it, read by valueFromInput, then Workspace.edit with propEdit.
 //
 // For each component, in a workspace over all of Zubra UI's files (as the Builder opens it):
 // - it opens: its preview compiles (compilePreview, the same as the UI), and it has a manifest;
@@ -16,7 +17,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bindingOf, propEdit, propsOf, resetEdit } from '../src/core/props.js';
+import { bindingOf, literalText, propEdit, propsOf, resetEdit, valueFromInput } from '../src/core/props.js';
 import { assertLossless, scan } from '../src/core/scanner.js';
 import { memoryStore } from '../src/core/stores.js';
 import { parseLiteral, sameValue } from '../src/core/values.js';
@@ -56,6 +57,20 @@ function another(prop, current) {
   }
 }
 
+/**
+ * A value sent the way the inspector's control sends it (src/app/inspector.js and
+ * builder-inspector.zb: a choice's string, a switch's boolean, a field's text), and read back by
+ * valueFromInput, as onPropEdit does. `{ value }`, or `{ error }` if the Builder would refuse it.
+ */
+function fromInput(prop, value) {
+  const input = prop.control === 'boolean' || prop.control === 'choice' ? value
+    : prop.control === 'literal' ? literalText(value)
+    : String(value);
+  const read = valueFromInput(prop, input);
+  if (!read.error && !sameValue(read.value, value)) return { error: `sent ${JSON.stringify(input)}, read back ${JSON.stringify(read.value)}` };
+  return read;
+}
+
 const defaults = (declaration) => Object.fromEntries(propsOf(declaration).map((prop) => [prop.name, prop.default]));
 const linesOutside = (text, start, end) => {
   const from = text.lastIndexOf('\n', start - 1) + 1;
@@ -93,7 +108,9 @@ test(`B2: every Zubra UI component opens, and each of its props is edited (${com
         entry.readOnly.push(`${prop.name}: ${binding.reason}`);
         continue;
       }
-      const value = another(prop, binding.current.value);
+      const read = fromInput(prop, another(prop, binding.current.value));
+      if (read.error) { fail(`${prop.name}: the inspector's input was refused: ${read.error}`); continue; }
+      const value = read.value;
       const before = await workspace.read(key);
       const wasClean = compiler.formatRange(key, before, doc.host.tag.start, doc.host.tag.end) === null;
       let result;
@@ -163,7 +180,9 @@ test('B2: props written on child component tags are set, reset and undone', asyn
         const element = current.elements[id];
         const binding = bindingOf(current, element, prop, { host: false });
         if (!binding.editable) { tally.readOnly++; continue; }
-        const value = another(prop, binding.current.kind === 'absent' ? undefined : binding.current.value);
+        const read = fromInput(prop, another(prop, binding.current.kind === 'absent' ? undefined : binding.current.value));
+        if (read.error) { failures.push(`${key} <${element.name}> ${prop.name}: the inspector's input was refused: ${read.error}`); continue; }
+        const value = read.value;
         const before = await workspace.read(key);
         try {
           await workspace.edit(key, (d) => propEdit(d, d.elements[id], prop, value, { host: false }), prop.name);

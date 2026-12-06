@@ -100,3 +100,19 @@ test('the hover outline is on what a click would select, and goes when the point
   await page.locator('#selected').hover();
   await expect.poll(() => frame.evaluate(() => document.querySelectorAll('[data-zb-hover]').length)).toBe(0);
 });
+
+test('an edit committed by opening another file is written to its own file, and the status says which', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, {
+    'a-first.zb': '<a-first word="one">\n  <p>{word}</p>\n</a-first>\n',
+    'b-second.zb': '<b-second>\n  <p>two</p>\n</b-second>\n',
+  });
+  await expect(page.locator('#props [data-prop=word] input')).toHaveValue('one');
+  // Typed, not committed: the field is left by clicking another file in the tree.
+  await page.locator('#props [data-prop=word] input').fill('typed');
+  await page.locator('#files').getByText('b-second.zb').click();
+  await expect.poll(() => stored(page, 'a-first.zb')).toBe('<a-first word="typed">\n  <p>{word}</p>\n</a-first>\n');
+  await expect(page.locator('#status')).toContainText('Wrote /a-first.zb');
+  expect(await stored(page, 'b-second.zb')).toBe('<b-second>\n  <p>two</p>\n</b-second>\n');
+  expect((await builderState(page)).entry).toBe('/b-second.zb');
+});

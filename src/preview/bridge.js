@@ -98,26 +98,24 @@ export function bridge({ channel, setup }) {
   // The pointer left the preview: nothing is under it.
   document.addEventListener('pointerout', (event) => { if (!event.relatedTarget) hover(null); }, true);
 
-  // Undo and redo belong to the Builder, also while the preview has the focus (after a click in
-  // it); not while typing in one of the preview's own fields.
-  document.addEventListener('keydown', (event) => {
-    if (!(event.ctrlKey || event.metaKey)) return;
-    const typing = event.composedPath().some((node) => node instanceof HTMLElement && (node.isContentEditable || /^(input|textarea|select)$/i.test(node.tagName)));
-    const key = event.key.toLowerCase();
-    const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' ? 'redo' : null;
-    if (!direction || typing) return;
-    event.preventDefault();
-    send({ zb: 'history', direction });
-  }, true);
-
-  document.addEventListener('click', (event) => {
-    if (!picking) return;
+  const select = (event) => {
     const path = event.composedPath().filter((node) => node instanceof Element);
     if (!path.length) return;
-    event.preventDefault();
-    event.stopPropagation();
     const chain = path.map((node) => node.getAttribute('data-zb-at')).filter((at) => at && /^\d+:\d+$/.test(at)).slice(0, 64);
     send({ zb: 'select', chain, devtools: inspect(path[0]), tag: path[0].localName });
+  };
+  // A press selects when it is released: a disabled button gets no `click`, but does get
+  // `pointerup`. The click that follows is the component's no more: while picking, it is kept
+  // from the page (a link isn't followed, a button isn't pressed).
+  document.addEventListener('pointerup', (event) => {
+    if (picking && event.isPrimary && event.button === 0) select(event);
+  }, true);
+  document.addEventListener('click', (event) => {
+    if (!picking) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // A click with no pointer (Enter or Space on a focused button) selects too.
+    if (event.detail === 0 && !event.pointerType) select(event);
   }, true);
 
   document.addEventListener('DOMContentLoaded', async () => {
@@ -128,6 +126,11 @@ export function bridge({ channel, setup }) {
       const defined = await Promise.race([customElements.whenDefined(setup.tag).then(() => true), new Promise((resolve) => setTimeout(resolve, 8000, false))]);
       if (!defined) send({ zb: 'error', message: `<${setup.tag}> was never defined: one of the preview's modules didn't run` });
       Object.assign(element, setup.props);
+      // Each variant: the same instance, with one prop set to one of its values.
+      for (const variant of document.querySelectorAll('[data-zb-variant]')) {
+        const { name, value } = setup.variants[Number(variant.getAttribute('data-zb-variant'))] ?? {};
+        if (name) Object.assign(variant, setup.props, { [name]: value });
+      }
       // While picking, the click handler above takes the click first, so these run only when
       // the preview is being used.
       document.querySelector('[data-zb-open]')?.addEventListener('click', () => { element.open = true; });
