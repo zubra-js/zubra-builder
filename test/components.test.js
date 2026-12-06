@@ -173,6 +173,9 @@ test('B2: props written on child component tags are set, reset and undone', asyn
         }
         const compiled = compiler.compileJs(key, closure(Object.fromEntries(Object.keys(sources).map((k) => [k, workspace.files.get(k) ?? sources[k]])), key));
         if (!compiled.ok) failures.push(`${key} <${element.name}> ${prop.name}: doesn't compile: ${compiled.diagnostics?.[0]?.message}`);
+        // The tag now holds exactly the value set, read back the way the inspector reads it.
+        const written = bindingOf(scan(await workspace.read(key)), scan(await workspace.read(key)).elements[id], prop, { host: false });
+        if (!(written.current.kind === 'text' || written.current.kind === 'literal') || !sameValue(written.current.value, value)) failures.push(`${key} <${element.name}> ${prop.name}: wrote ${JSON.stringify(written.current)}, set ${JSON.stringify(value)}`);
         tally.edits++;
         // Reset removes the attribute when it was added; then undo both.
         const added = binding.current.kind === 'absent';

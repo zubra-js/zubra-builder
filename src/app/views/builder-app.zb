@@ -1,0 +1,71 @@
+<!--
+  The Builder's frame: the bar (a Zubra UI component to open, Open folder…, undo and redo,
+  picking, Save as…), the folder's files, the compiler's problems, the preview and the status
+  line, with the inspector beside them. It shows what it is given and reports what the user does;
+  the Builder's controller (src/app/main.js) owns the files and puts the preview iframe in
+  `#preview-host`.
+  @fires componentopen - A Zubra UI component was picked; `detail` is its name.
+  @fires folderopen - Open folder… was pressed.
+  @fires fileopen - A file was picked in the tree; `detail` is its key.
+  @fires historypress - The pointer went down on Undo or Redo, before the click (a text field's pending input is about to be left).
+  @fires undo - Undo was pressed.
+  @fires redo - Redo was pressed.
+  @fires pickingchange - "Select in preview" was switched; `detail` is whether it is on.
+  @fires saveas - Save as… was pressed.
+-->
+<script>
+  import { emit } from '@zubra/runtime'
+  import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/alert-banner.zb'
+  import 'zubra-ui/components/empty-state.zb'
+  import 'zubra-ui/components/select-field.zb'
+  import 'zubra-ui/components/toggle-switch.zb'
+  import 'zubra-ui/components/tool-bar.zb'
+  import 'zubra-ui/components/tree-view.zb'
+  import './builder-inspector.zb'
+</script>
+<style>
+  :host { display: grid; grid-template-rows: auto 1fr; block-size: 100%; }
+  .bar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem 1rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--border); }
+  .brand { align-self: center; font-size: 1.05rem; }
+  .title { align-self: center; color: var(--muted-foreground); min-width: 8rem; }
+  .pick { inline-size: 16rem; }
+  .history { margin-left: auto; }
+  .panes { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(18rem, 24rem); grid-template-areas: "files preview inspector"; min-height: 0; }
+  .files { grid-area: files; overflow: auto; inline-size: 15rem; padding: 0.75rem; border-right: 1px solid var(--border); }
+  .preview { grid-area: preview; display: flex; flex-direction: column; min-height: 0; padding: 0.75rem; gap: 0.5rem; }
+  .preview-host { flex: 1; min-height: 20rem; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: grid; place-items: stretch; }
+  .problems { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 0.85rem; }
+  .status { margin: 0; min-height: 1.4em; color: var(--muted-foreground); font-size: 0.88rem; }
+  .status[data-tone="success"] { color: var(--foreground); }
+  .status[data-tone="danger"] { color: var(--destructive); }
+  .inspector { grid-area: inspector; overflow: auto; padding: 0.75rem 1rem; border-left: 1px solid var(--border); }
+</style>
+<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral">
+  <header class="bar">
+    <strong class="brand">Zubra Builder</strong>
+    <span id="title" class="title">{heading}</span>
+    <select-field id="component" class="pick" label="Zubra UI component" placeholder="Open a component…" options={components} value={component} onvaluechange={(event) => event.detail && emit('componentopen', event.detail)}></select-field>
+    <action-button id="open-folder" variant="outline" size="sm" onclick={() => emit('folderopen')}>Open folder…</action-button>
+    <tool-bar label="History" class="history">
+      <action-button id="undo" variant="ghost" size="sm" disabled={!canUndo} onpointerdown={() => emit('historypress')} onclick={() => emit('undo')}>Undo</action-button>
+      <action-button id="redo" variant="ghost" size="sm" disabled={!canRedo} onpointerdown={() => emit('historypress')} onclick={() => emit('redo')}>Redo</action-button>
+    </tool-bar>
+    <toggle-switch id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
+    <action-button zb-if={library} id="save-as" variant="ghost" size="sm" onclick={() => emit('saveas')}>Save as…</action-button>
+  </header>
+  <main class="panes">
+    <nav zb-if={files.length > 0} id="files-pane" class="files" aria-label="Files">
+      <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)}></tree-view>
+    </nav>
+    <section class="preview" aria-label="Preview">
+      <alert-banner zb-if={problems} id="problems" class="problems" variant="danger" heading="The compiler refused the file">{problems}</alert-banner>
+      <!-- The controller puts the preview's iframe here. -->
+      <div id="preview-host" class="preview-host"></div>
+      <p id="status" class="status" role="status" aria-live="polite" data-tone={tone}>{status}</p>
+    </section>
+    <aside class="inspector" aria-label="Inspector">
+      <builder-inspector id="inspector"></builder-inspector>
+    </aside>
+  </main>
+</builder-app>

@@ -83,15 +83,31 @@ export function bridge({ channel, setup }) {
     }
   }
 
-  // While picking, outline only the innermost marked element under the pointer: what a click
-  // would select.
+  // While picking, outline what a click would select: the innermost element written in the opened
+  // file (marks `0:…`; other files' marks are the insides of the components it uses).
   let hovered = null;
-  document.addEventListener('pointerover', (event) => {
-    const target = event.composedPath().find((node) => node instanceof Element && node.hasAttribute('data-zb-at')) ?? null;
+  const hover = (target) => {
     if (target === hovered) return;
     hovered?.removeAttribute('data-zb-hover');
     hovered = target;
     hovered?.setAttribute('data-zb-hover', '');
+  };
+  document.addEventListener('pointerover', (event) => {
+    hover(event.composedPath().find((node) => node instanceof Element && /^0:\d+$/.test(node.getAttribute('data-zb-at') ?? '')) ?? null);
+  }, true);
+  // The pointer left the preview: nothing is under it.
+  document.addEventListener('pointerout', (event) => { if (!event.relatedTarget) hover(null); }, true);
+
+  // Undo and redo belong to the Builder, also while the preview has the focus (after a click in
+  // it); not while typing in one of the preview's own fields.
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey)) return;
+    const typing = event.composedPath().some((node) => node instanceof HTMLElement && (node.isContentEditable || /^(input|textarea|select)$/i.test(node.tagName)));
+    const key = event.key.toLowerCase();
+    const direction = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' ? 'redo' : null;
+    if (!direction || typing) return;
+    event.preventDefault();
+    send({ zb: 'history', direction });
   }, true);
 
   document.addEventListener('click', (event) => {

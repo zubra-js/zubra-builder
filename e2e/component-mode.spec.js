@@ -4,7 +4,7 @@
 // handed to the same openDirectory the "Open folder…" button calls after the picker (a test
 // can't click through the browser's own picker). What the Builder writes is read back from it.
 import { expect, test } from '@playwright/test';
-import { builderState, changedLines, openBuilder, openComponent, previewReady } from './helpers.js';
+import { builderState, changedLines, openBuilder, openComponent, openFolder, previewReady, stored } from './helpers.js';
 
 const CARD = [
   '<script>',
@@ -24,41 +24,6 @@ const BADGE = [
   '</x-badge>',
   '',
 ].join('\r\n');
-
-/** Write `files` into a fresh folder of the private file system and open it in the Builder. */
-async function openFolder(page, files) {
-  await page.evaluate(async (files) => {
-    const root = await navigator.storage.getDirectory();
-    for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
-    const project = await root.getDirectoryHandle('project', { create: true });
-    for (const [path, text] of Object.entries(files)) {
-      const parts = path.split('/');
-      let dir = project;
-      for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
-      const writable = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
-      await writable.write(text);
-      await writable.close();
-    }
-    await window.zubraBuilder.openDirectory(project);
-  }, files);
-  return previewReady(page);
-}
-
-/** A file's text as stored in the private file system. */
-const stored = (page, path) => page.evaluate(async (path) => {
-  let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
-  const parts = path.split('/');
-  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
-  // While the Builder's write is open the file can't be read: try again shortly.
-  for (let tries = 0; ; tries++) {
-    try {
-      return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await (await (await dir.getFileHandle(parts.at(-1))).getFile()).arrayBuffer());
-    } catch (error) {
-      if (error.name !== 'NotReadableError' || tries > 40) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-}, path);
 
 test('open a folder, select a tag, edit it, undo, redo, and reload', async ({ page }) => {
   const errors = await openBuilder(page);

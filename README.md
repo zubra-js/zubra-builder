@@ -26,6 +26,7 @@ A component opened by name is an in-memory copy of Zubra UI; **Save as…** writ
   - The lines it touched are then laid out by the compiler's own `formatRange`, but only if they were fmt-clean before.
   - The file must still parse afterwards, or nothing is written.
 - **The Builder never edits these:** `<script>` and `<style>` bodies, comments, `{…}` expressions other than plain literals, and JSX components.
+- **The Builder is a Zubra app.** Its page is two Zubra components made of Zubra UI (`src/app/views/builder-app.zb`, `builder-inspector.zb`), run by a plain controller (`src/app/main.js`) that holds the files, the preview and the selection.
 - **The preview is the project's real output.** It is compiled in the page by `@zubra/compiler`'s WebAssembly build and run with `@zubra/runtime`. It runs in an `<iframe sandbox="allow-scripts" srcdoc>` at an opaque origin and reaches the Builder only by `postMessage`.
 
 ## Tests

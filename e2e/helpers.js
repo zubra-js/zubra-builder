@@ -35,3 +35,48 @@ export function changedLines(before, after) {
   if (a.length !== b.length) return null;
   return a.flatMap((line, i) => (line === b[i] ? [] : [[line, b[i]]]));
 }
+
+/** Write `files` into a fresh folder of the private file system and open it in the Builder. */
+export async function openFolder(page, files) {
+  await page.evaluate(async (files) => {
+    const root = await navigator.storage.getDirectory();
+    for await (const name of root.keys()) await root.removeEntry(name, { recursive: true });
+    const project = await root.getDirectoryHandle('project', { create: true });
+    for (const [path, text] of Object.entries(files)) {
+      const parts = path.split('/');
+      let dir = project;
+      for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+      const writable = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
+      await writable.write(text);
+      await writable.close();
+    }
+    await window.zubraBuilder.openDirectory(project);
+  }, files);
+  return previewReady(page);
+}
+
+/** A file's text as stored in the private file system. */
+export const stored = (page, path) => page.evaluate(async (path) => {
+  let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
+  const parts = path.split('/');
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+  // While the Builder's write is open the file can't be read: try again shortly.
+  for (let tries = 0; ; tries++) {
+    try {
+      return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await (await (await dir.getFileHandle(parts.at(-1))).getFile()).arrayBuffer());
+    } catch (error) {
+      if (!['NotReadableError', 'NotFoundError'].includes(error.name) || tries > 40) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+}, path);
+
+/** Change a file in the private file system behind the Builder's back, as another editor would. */
+export const writeOutside = (page, path, text) => page.evaluate(async ({ path, text }) => {
+  let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
+  const parts = path.split('/');
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+  const writable = await (await dir.getFileHandle(parts.at(-1))).createWritable();
+  await writable.write(text);
+  await writable.close();
+}, { path, text });

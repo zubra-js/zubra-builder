@@ -1,70 +1,35 @@
-// The inspector: one Zubra UI control per prop of the selected component, from its manifest.
-// A union of strings is a select-field, a boolean a toggle-switch, a number or string a
-// text-field, anything else a text-field that takes a literal. A prop the Builder can't edit
-// (an expression, a required prop, a two-way binding) is shown disabled, with the reason.
-import { bindingOf, literalText, shownValue, valueFromInput } from '../core/props.js';
-
-const make = (tag, props = {}, attrs = {}) => {
-  const element = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
-  Object.assign(element, props);
-  return element;
-};
+// The inspector's rows: one per prop of the selected component, from its manifest, saying what
+// control it gets, what it shows, and whether (and why not) it can be edited. Pure data, for
+// <builder-inspector> (src/app/views/builder-inspector.zb) and for the tests.
+//
+// A union of strings is a select of its values, a boolean a switch, a number or string a text
+// field, anything else a text field that takes a literal.
+import { bindingOf, literalText, shownValue } from '../core/props.js';
 
 /**
- * Fill `container` with a row per prop.
- * @param {object} options
- * @param {object} options.doc the scanned file the selected tag is in
- * @param {object} options.element the selected tag
- * @param {Array} options.props propsOf(manifest declaration)
- * @param {boolean} options.host whether the tag is the component's own host (its defaults)
- * @param {(prop, value) => void} options.onEdit
- * @param {(prop) => void} options.onReset
+ * @param {object} doc the scanned file the selected tag is in
+ * @param {object} element the selected tag
+ * @param {Array} props propsOf(manifest declaration)
+ * @param {boolean} host whether the tag is the component's own host (its attributes are defaults)
+ * @param {object} [errors] a message per prop name, for a value the Builder refused
  */
-export function renderInspector(container, { doc, element, props, host, onEdit, onReset }) {
-  const rows = [];
-  for (const prop of props) {
+export function inspectorRows(doc, element, props, host, errors = {}) {
+  return props.map((prop) => {
     const binding = bindingOf(doc, element, prop, { host });
     const value = shownValue(prop, binding);
-    const row = make('div', {}, { class: 'prop', 'data-prop': prop.name, 'data-control': prop.control });
-    const why = binding.editable ? '' : binding.reason;
-    // On the component's own host tag the value is the default; elsewhere, say what it would be.
-    const fallback = !host && prop.default !== null ? `default ${prop.default}` : '';
-    const unset = !host && binding.current.kind === 'absent' ? 'not set' : '';
-    const description = [prop.type, host ? 'default' : '', unset, fallback, why].filter(Boolean).join(' · ');
-    row.dataset.state = host ? 'default' : binding.current.kind === 'absent' ? 'unset' : 'set';
-    let control;
-    if (prop.control === 'choice') {
-      const options = prop.choices.map((choice) => ({ value: choice, label: choice === '' ? '(empty)' : choice }));
-      control = make('select-field', { label: prop.name, description, options, value: String(value ?? ''), disabled: !binding.editable });
-      control.addEventListener('valuechange', (event) => onEdit(prop, event.detail));
-    } else if (prop.control === 'boolean') {
-      control = make('toggle-switch', { label: prop.name, description, checked: Boolean(value), disabled: !binding.editable });
-      control.addEventListener('checkedchange', (event) => onEdit(prop, event.detail));
-    } else {
-      const literal = prop.control === 'literal';
-      const text = literal ? literalText(value) : value === undefined || value === null ? '' : String(value);
-      control = make('text-field', { label: prop.name, description, value: text, type: prop.control === 'number' ? 'number' : 'text', disabled: !binding.editable, rows: literal && text.length > 40 ? 3 : 0 });
-      // Commit when the field is left or Enter is pressed (the input's own `change`), not on every
-      // keystroke: one edit, one undo step.
-      control.addEventListener('change', () => {
-        const parsed = valueFromInput(prop, control.value);
-        if (parsed.error) {
-          control.error = `Expected ${parsed.error}`;
-          return;
-        }
-        control.error = '';
-        onEdit(prop, parsed.value);
-      });
-    }
-    row.append(control);
-    if (!host && binding.attr && binding.editable) {
-      const reset = make('action-button', { variant: 'ghost', size: 'sm', label: `Remove ${prop.name}, back to its default` }, { 'data-reset': prop.name });
-      reset.textContent = 'Reset';
-      reset.addEventListener('click', () => onReset(prop));
-      row.append(reset);
-    }
-    rows.push(row);
-  }
-  container.replaceChildren(...rows);
+    const unset = !host && binding.current.kind === 'absent';
+    const state = host ? (binding.editable ? 'default' : 'read-only') : unset ? 'unset' : binding.editable ? 'set' : 'read-only';
+    const description = [
+      prop.type,
+      host && binding.editable ? 'default' : '',
+      unset ? 'not set' : '',
+      !host && prop.default !== null ? `default ${prop.default}` : '',
+      binding.editable ? '' : binding.reason,
+    ].filter(Boolean).join(' · ');
+    const row = { name: prop.name, control: prop.control, state, description, editable: binding.editable, resettable: !host && Boolean(binding.attr) && binding.editable, error: errors[prop.name] ?? '' };
+    if (prop.control === 'choice') return { ...row, choices: prop.choices.map((choice) => ({ value: choice, label: choice === '' ? '(empty)' : choice })), value: String(value ?? '') };
+    if (prop.control === 'boolean') return { ...row, value: Boolean(value) };
+    const text = prop.control === 'literal' ? literalText(value) : value === undefined || value === null ? '' : String(value);
+    return { ...row, value: text, inputType: prop.control === 'number' ? 'number' : 'text', lines: prop.control === 'literal' && text.length > 40 ? 3 : 0 };
+  });
 }

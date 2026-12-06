@@ -38,7 +38,13 @@ const isUnder = (element, host) => {
 };
 
 /** The module path `join` uses for a file key: `/components/x.zb` → `components/x.js`. */
-const modulePath = (key) => key.replace(/^\//, '').replace(/\.zb$/, '.js');
+const modulePath = (key) => key.replace(/^\//, '').replace(/\.zb(?:\.[jt]sx)?$/, '.js');
+
+/** A JSX component (`.zb.tsx`, `.zb.jsx`): compiled and previewed, never scanned or edited. */
+export const isJsx = (key) => /\.zb\.[jt]sx$/.test(key);
+
+/** Whether `./x.js` in a compiled module is a component in `files` (`x.zb`, `x.zb.tsx`, `x.zb.jsx`). */
+const isComponentModule = (key, files) => key.endsWith('.js') && ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files);
 
 /** A key relative to another: `('/components/a.zb', '../lib/b.js')` → `/lib/b.js`. */
 export function resolveKey(from, spec) {
@@ -68,7 +74,7 @@ export function localImports(modules, files, extras) {
   const rewrite = (code, from) => code.replace(RELATIVE, (statement, quote, spec) => {
     const key = resolveKey(from, spec);
     // `./x.js` from a `.zb` import: join merges it.
-    if (key.endsWith('.js') && key.replace(/\.js$/, '.zb') in files) return statement;
+    if (isComponentModule(key, files)) return statement;
     if (!(key in extras)) { missing.push({ key: from, spec }); return statement; }
     if (!(localSpecifier(key) in locals)) {
       locals[localSpecifier(key)] = '';
@@ -87,7 +93,7 @@ export function localImports(modules, files, extras) {
  */
 export function compilePreview(compiler, files, entry, extras = {}) {
   const keys = [entry, ...Object.keys(files).filter((key) => key !== entry)];
-  const marked = Object.fromEntries(keys.map((key, index) => [key, instrument(files[key], index)]));
+  const marked = Object.fromEntries(keys.map((key, index) => [key, isJsx(key) ? files[key] : instrument(files[key], index)]));
   const compiled = [];
   const instrumented = [];
   for (const key of keys) {

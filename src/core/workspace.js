@@ -110,6 +110,23 @@ export class Workspace extends EventTarget {
     return step;
   }
 
+  /**
+   * Re-read a held file. If another editor changed it, take its new text and drop its history
+   * (those steps no longer apply). Returns whether it had changed.
+   */
+  sync(key) {
+    return this.serial(async () => {
+      if (!this.files.has(key)) return false;
+      const now = await this.store.read(key);
+      if (now === this.files.get(key)) return false;
+      this.files.set(key, now);
+      this.done = this.done.filter((step) => step.key !== key);
+      this.undone = this.undone.filter((step) => step.key !== key);
+      this.#changed(key, 'outside');
+      return true;
+    });
+  }
+
   /** Forget the held copy of a file (it changed outside the Builder) and its history. */
   reload(key) {
     return this.serial(() => this.#reload(key));
