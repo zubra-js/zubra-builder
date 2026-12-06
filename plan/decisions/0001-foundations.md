@@ -58,11 +58,12 @@ The Builder runs no model and calls no model service. A user who wants an assist
 
 A project is code that runs. The preview is held off from the Builder in these ways:
 
-- **Separate document.** The preview is an `<iframe sandbox="allow-scripts">` loaded from `srcdoc`.
+- **Separate document.** The preview is an `<iframe sandbox="allow-scripts">` loaded from `srcdoc`. Its modules are `data:` URLs, and its runtime comes from the dev server's `/__preview/` folders.
   - It has no `allow-same-origin`, so it runs at an opaque origin. It can't read the Builder's DOM, storage, cookies or file handles.
   - Its document starts with a Content Security Policy that blocks network access other than the runtime's module files.
 - **Messages.** It reaches the Builder only by `postMessage`. The Builder accepts a message only if `event.source` is the preview's own window and the message is one of a fixed set of shapes (`ready`, `select`, `error`), each checked field by field.
-  - A select message carries a file key and an offset. The Builder treats them as untrusted lookups into its own model: an unknown file or an offset that isn't an element start selects nothing.
+  - A preview that navigates away from the document the Builder wrote is no longer listened to.
+  - A select message carries a file index and an offset. The Builder treats them as untrusted lookups into its own model: an unknown file or an offset that isn't an element start selects nothing.
 - **Dev server.** The preview's runtime and module files are served from fixed folders, with `Access-Control-Allow-Origin: *` on those paths only. Vite's own routes, `/@fs/` among them, keep Vite's default CORS policy. That policy refuses the preview's `null` origin.
 - **No server API.** The Builder has no server-side API. File access is the File System Access API in the Builder's own window, from a folder the user picked.
 

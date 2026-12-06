@@ -1,0 +1,6 @@
+node_modules/
+test-results/
+playwright-report/
+.shells/
+spikes/shell-parity/webview2/bin/
+spikes/shell-parity/webview2/obj/

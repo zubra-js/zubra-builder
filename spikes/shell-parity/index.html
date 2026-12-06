@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Shell parity probe</title>
+  <style>
+    @scope (.scoped) { .target { color: rgb(1, 2, 3); } }
+    x-parity::part(label) { color: rgb(4, 5, 6); }
+    @scope (.part-scope) { x-parity::part(label) { color: rgb(7, 8, 9); } }
+    .nesting { & .inner { color: rgb(10, 11, 12); } }
+  </style>
+</head>
+<body>
+  <!-- B1d: the platform features the Builder's preview depends on, probed the same way in each
+       engine. scripts/parity.mjs loads this page in each shell and reads window.parity. -->
+  <div class="scoped"><span class="target">scoped</span></div>
+  <x-parity id="plain-part"></x-parity>
+  <div class="part-scope"><x-parity id="scoped-part"></x-parity></div>
+  <div class="nesting"><span class="inner">nested</span></div>
+  <div id="popover" popover>popover</div>
+  <div id="dsd-host"></div>
+  <pre id="out"></pre>
+  <script type="module" src="./probe.js"></script>
+</body>
+</html>

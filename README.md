@@ -2,4 +2,39 @@
 
 A visual editor for [Zubra](https://github.com/zubra-js/zubra) projects, built on [Zubra UI](https://github.com/zubra-js/zubra-ui). It opens a folder of `.zb` files, shows the project running, and turns what you do in the interface into readable edits to those files. You can open the project in your own editor at any point, and nothing in the output depends on the Builder.
 
-**Status:** planning. Nothing is built yet. See [`plan/roadmap.md`](plan/roadmap.md).
+**Status:** B0 and the B1 spikes are done; B2 (component mode) is the MVP. See [`plan/roadmap.md`](plan/roadmap.md), the evidence in [`plan/evidence/`](plan/evidence/) and the decisions in [`plan/decisions/`](plan/decisions/).
+
+## Run it
+
+```sh
+npm install
+npm run dev        # http://localhost:5173
+```
+
+Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API).
+
+- **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props.
+- **Edit:** change a prop in the inspector. Each change is written back to the file as a minimal edit.
+- **Undo and redo:** the buttons, or Ctrl+Z and Ctrl+Shift+Z.
+
+A component opened by name is an in-memory copy of Zubra UI; **Save as…** writes it to a file.
+
+## How it works
+
+- **The file is the only source of truth.** Every action is a `{start, end, text}` edit on a `.zb` file.
+  - The edit is made by the Builder's lossless scanner (`src/core/scanner.js`, the same rules as `zubra fmt`).
+  - The lines it touched are then laid out by the compiler's own `formatRange`, but only if they were fmt-clean before.
+  - The file must still parse afterwards, or nothing is written.
+- **The Builder never edits these:** `<script>` and `<style>` bodies, comments, `{…}` expressions other than plain literals, and JSX components.
+- **The preview is the project's real output.** It is compiled in the page by `@zubra/compiler`'s WebAssembly build and run with `@zubra/runtime`. It runs in an `<iframe sandbox="allow-scripts" srcdoc>` at an opaque origin and reaches the Builder only by `postMessage`.
+
+## Tests
+
+```sh
+npm test                 # Node: scanner, edits, the corpus round-trip, spikes
+npx playwright test      # browser: open, select, edit, undo, reload
+```
+
+**The corpus round-trip** (`test/corpus.test.js`) reads the sibling checkouts `../zubra`, `../zubra-ui` and `../kit`, or `ZUBRA_DIR`, `ZUBRA_UI_DIR` and `KIT_DIR`. A missing checkout is skipped and reported.
+
+**The shell-parity check:** `node scripts/parity.mjs`, with `npm run dev` running. On Windows, build the WebView2 host first: `dotnet build spikes/shell-parity/webview2 -c Release -o .shells/webview2`.

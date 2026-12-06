@@ -18,7 +18,7 @@ The Builder doesn't change `zubra` or `zubra-ui` itself. Each item here says wha
 
 **Needed:** with `devtools: true`, a source position for every template element, not only for parts. For example, each static element in the `template` string could get a start offset, or a table could map a template node path to its offset.
 
-**Why:** today static markup produces no part, so it has no position (`src/emit_js.rs:1159-1170`). Clicking a plain `<p>`, or a child component written with only static attributes, gives `inspect()` nothing better than the host tag's line. B1b measured this (`plan/evidence/b1-spikes.md`).
+**Why:** today static markup produces no part, so it has no position (`src/emit_js.rs:1159-1170`). Clicking a plain `<p>`, or a child component written with only static attributes, gives `inspect()` nothing better than the host tag's line. B1b measured it (`plan/evidence/b1-spikes.md`): DevTools positions fall on the open tag of 1,183 of the 2,442 template elements in zubra, zubra-ui and the kit (48%).
 
 **Workaround here:** the preview compiles an instrumented copy of each file. Every template element gets a `data-zb-at` attribute holding its offset in the original file, inserted by the Builder's scanner. The file on disk is never changed. The cost is a second compile of each preview file, and an attribute in the preview DOM that the real output doesn't have.
 
