@@ -290,7 +290,8 @@ addEventListener('message', async (event) => {
     // A click in the preview while picking. The preview isn't being used then (the bridge takes
     // every click), so the Builder takes the keyboard focus back: Ctrl+Z after a click is the
     // Builder's. The preview can never ask for an undo itself: it runs the project's code.
-    if (document.activeElement === preview.frame) previewHost().focus({ preventScroll: true });
+    // A pick from the keyboard (Enter or Space on a control in the preview) keeps the user's place.
+    if (data.via !== 'keyboard' && document.activeElement === preview.frame) previewHost().focus({ preventScroll: true });
     if (preview.entry !== state.entry || !Array.isArray(data.chain) || data.chain.length > 64) return;
     const marks = data.chain.filter((at) => typeof at === 'string' && /^\d+:\d+$/.test(at)).map((at) => at.split(':').map(Number));
     // The innermost mark in the opened file: a tag written in that file. (Marks from other files
@@ -411,10 +412,49 @@ async function showSelection() {
     return;
   }
   view.note = '';
-  view.rows = inspectorRows(doc, element, propsOf(declaration), host, state.errors);
+  // The inspector is shown again when the preview is ready. Rows that haven't changed aren't
+  // given again: that would put each field back to its value, over what the user is typing.
+  const rows = inspectorRows(doc, element, propsOf(declaration), host, state.errors);
+  if (JSON.stringify(rows) !== JSON.stringify(view.rows)) view.rows = rows;
   view.dataset.host = host ? 'true' : 'false';
   state.inspecting = { workspace: state.workspace, key: state.entry, path: state.selection.path, tag: element.name, props: propsOf(declaration), host };
 }
+
+/** The first element matching `selector` under `root`, through open shadow roots. */
+function deepQuery(root, selector) {
+  const found = root.querySelector?.(selector);
+  if (found) return found;
+  for (const element of root.querySelectorAll?.('*') ?? []) {
+    const inner = element.shadowRoot && deepQuery(element.shadowRoot, selector);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/**
+ * After a button pressed from the keyboard went away or was disabled (a trail step, Reset), the
+ * focus would drop to the page: put it on the first of `places` (selectors in the inspector) that
+ * can take it.
+ */
+async function keepFocus(places) {
+  await new Promise(requestAnimationFrame);
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const view = inspector();
+  for (const place of places) {
+    const host = view && deepQuery(view, place);
+    const target = host && (host.matches('input, select, textarea, button, [tabindex]') ? host : deepQuery(host, 'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'));
+    if (target && !target.disabled) { target.focus(); if (document.activeElement !== document.body) return; }
+  }
+  previewHost().focus({ preventScroll: true });
+}
+
+/** Whether the keyboard focus is on a control in the inspector (a press from the keyboard). */
+const focusInInspector = () => {
+  let node = document.activeElement;
+  while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+  for (; node; node = node.parentNode ?? node.host) if (node === inspector()) return true;
+  return false;
+};
 
 /** The prop whose inspector field has the keyboard focus, or null. */
 function focusedProp() {
@@ -497,6 +537,11 @@ async function history(direction) {
     if (error instanceof Conflict) {
       status(`${error.message}. Reloaded it; its undo history is gone.`, 'danger');
       await state.workspace.reload(error.key);
+    } else if (error?.key) {
+      // The file can't be written back (deleted, renamed, not UTF-8): its steps are dropped, so the
+      // rest of the history is reachable again.
+      status(`Couldn't ${direction} in ${error.key}: ${unreadable(error)} Its undo history is gone.`, 'danger');
+      await rescan();
     } else status(`Couldn't ${direction}: ${error.message}`, 'danger');
   }
   await refresh();
@@ -673,7 +718,13 @@ function wire() {
     if (event.detail === state.entry) selectHost();
     else openFile(event.detail);
   });
-  app.addEventListener('selectpath', (event) => selectPath(event.detail));
+  // From the keyboard, the step pressed becomes the current one (disabled), or the trail goes:
+  // the focus moves to the trail's first step still enabled, or the first prop.
+  app.addEventListener('selectpath', async (event) => {
+    const keyboard = focusInInspector();
+    await selectPath(event.detail);
+    if (keyboard) await keepFocus(['#trail [data-trail] button:not([disabled])', '#props [data-prop]']);
+  });
   // Undo or Redo is about to be pressed: if an inspector field has the focus, the change it is
   // about to commit (by being left) is the one to drop.
   app.addEventListener('historypress', () => {
@@ -698,7 +749,12 @@ function wire() {
   // Focusable, so that a click in the preview can give the focus back to the Builder.
   previewHost().tabIndex = -1;
   app.addEventListener('propedit', (event) => onPropEdit(event.detail));
-  app.addEventListener('propreset', (event) => onPropReset(event.detail));
+  // From the keyboard, Reset goes once the prop is unset: the focus moves to that prop's control.
+  app.addEventListener('propreset', async (event) => {
+    const keyboard = focusInInspector();
+    await onPropReset(event.detail);
+    if (keyboard && typeof event.detail === 'string') await keepFocus([`#props [data-prop="${CSS.escape(event.detail)}"]`, '#props [data-prop]']);
+  });
   addEventListener('keydown', (event) => {
     const path = event.composedPath();
     const typing = isTyping(path);

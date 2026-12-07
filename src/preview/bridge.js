@@ -108,12 +108,14 @@ export function bridge({ channel, setup }) {
   };
 
   let pressed = []; // the elements under the last press that selected, innermost first
-  const select = (event) => {
+  // `via`: 'pointer' or 'keyboard'. After a pointer pick the Builder takes the focus back (for
+  // Ctrl+Z); after a keyboard pick the focus stays where the user is.
+  const select = (event, via) => {
     const path = event.composedPath().filter((node) => node instanceof Element);
     if (!path.length) return;
     pressed = path;
     const chain = path.map((node) => node.getAttribute('data-zb-at')).filter((at) => at && /^\d+:\d+$/.test(at)).slice(0, 64);
-    send({ zb: 'select', chain, devtools: inspect(path[0]), tag: path[0].localName });
+    send({ zb: 'select', chain, devtools: inspect(path[0]), tag: path[0].localName, via });
   };
   // A press selects when it is released: a disabled button gets no `click`, but does get
   // `pointerup`. The click that follows is the component's no more: while picking, it is kept
@@ -136,16 +138,30 @@ export function bridge({ channel, setup }) {
     const scrolls = target.clientWidth > 0 && (target.scrollHeight > target.clientHeight || target.scrollWidth > target.clientWidth);
     return scrolls && (event.offsetX >= target.clientLeft + target.clientWidth || event.offsetY >= target.clientTop + target.clientHeight);
   };
+  // While picking, a press is the Builder's only: kept from the page from the start (a range
+  // doesn't move, a panel doesn't resize, a colour area doesn't pick), not just its click. A press
+  // on a scrollbar still scrolls.
+  const keep = (event) => {
+    if (!picking) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   document.addEventListener('pointerdown', (event) => {
-    if (event.isPrimary && event.button === 0 && !onScrollbar(event)) down.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.composedPath()[0] });
+    if (onScrollbar(event)) return;
+    if (event.isPrimary && event.button === 0) down.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.composedPath()[0] });
+    keep(event);
   }, true);
+  for (const type of ['mousedown', 'mouseup', 'touchstart', 'touchend', 'dragstart']) document.addEventListener(type, (event) => { if (picking && !(type === 'mousedown' && onScrollbar(event))) keep(event); }, { capture: true, passive: false });
+  document.addEventListener('pointermove', (event) => { if (down.has(event.pointerId)) keep(event); }, true);
   document.addEventListener('pointercancel', (event) => down.delete(event.pointerId), true);
   document.addEventListener('pointerup', (event) => {
     const began = down.get(event.pointerId);
     down.delete(event.pointerId);
-    if (!picking || !began || !event.isPrimary || event.button !== 0) return;
+    if (!began) return;
+    keep(event);
+    if (!picking || !event.isPrimary || event.button !== 0) return;
     const still = Math.hypot(event.clientX - began.x, event.clientY - began.y) <= 6;
-    if (still || event.composedPath()[0] === began.target) select(event);
+    if (still || event.composedPath()[0] === began.target) select(event, 'pointer');
   }, true);
   document.addEventListener('click', (event) => {
     if (!picking) return;
@@ -154,7 +170,7 @@ export function bridge({ channel, setup }) {
     // A click with no pointer (Enter or Space on a focused button) selects too, but only one on
     // the focused element: Enter in a form's field clicks its submit button for it, and that
     // button wasn't what the user was on.
-    if (event.detail === 0 && !event.pointerType && event.composedPath()[0] === deepActive()) select(event);
+    if (event.detail === 0 && !event.pointerType && event.composedPath()[0] === deepActive()) select(event, 'keyboard');
   }, true);
 
   document.addEventListener('DOMContentLoaded', async () => {

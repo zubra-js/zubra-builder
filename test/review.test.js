@@ -173,3 +173,39 @@ test('a use-site prop written in upper case gets its own name when its value nee
   assert.match(both, /<x-tag label=\{"it's \\"q\\""\}>/);
   assert.equal(compiler.compileJs('/x-page.zb', { '/x-page.zb': both, '/x-tag.zb': tag }).ok, true);
 });
+
+test('a layout by fmt keeps the file\'s line endings: lone CR, CRLF and LF', () => {
+  const long = 'a very long title that will make the tag wrap over the print width of eighty characters';
+  for (const eol of ['\r', '\r\n', '\n']) {
+    const text = ['<x-a label="a">', '  <p>{label}</p>', '</x-a>', ''].join(eol);
+    const doc = scan(text);
+    const result = applyEdit(compiler, '/x.zb', text, insertAttribute(doc, doc.host, `title="${long}"`));
+    assert.equal(result.formatted, true, JSON.stringify(eol));
+    const breaks = result.text.match(/\r\n|\r|\n/g);
+    assert.ok(breaks.every((b) => b === eol), `${JSON.stringify(eol)}: ${JSON.stringify([...new Set(breaks)])}`);
+  }
+});
+
+test('undo of a file that can no longer be written drops its steps, so the rest of the history is reachable', async () => {
+  const files = { '/a.zb': '<x-a label="a">\n  <b>{label}</b>\n</x-a>\n', '/b.zb': '<x-b label="b">\n  <b>{label}</b>\n</x-b>\n' };
+  const held = new Map(Object.entries(files));
+  const gone = new Set();
+  // A folder where /a.zb is deleted behind the Builder's back after it was edited.
+  const store = {
+    async keys() { return [...held.keys()].filter((k) => !gone.has(k)); },
+    async read(key) { if (gone.has(key)) throw Object.assign(new Error('gone'), { name: 'NotFoundError' }); return held.get(key); },
+    async write(key, text, expected) { if (gone.has(key)) throw Object.assign(new Error('gone'), { name: 'NotFoundError' }); if (held.get(key) !== expected) throw new Error('conflict'); held.set(key, text); },
+  };
+  const workspace = new Workspace({ compiler, store });
+  const label = (key) => (doc) => setAttributeEdit(doc, key);
+  const setAttributeEdit = (doc, value) => ({ start: doc.host.tag.attrs[0].value.start, end: doc.host.tag.attrs[0].value.end, text: `"${value}"` });
+  await workspace.edit('/b.zb', label('b2'));
+  await workspace.edit('/a.zb', label('a2'));
+  gone.add('/a.zb');
+  await assert.rejects(workspace.undo(), (error) => error.key === '/a.zb');
+  // The dead step is gone; the next undo reaches /b.zb's.
+  assert.equal(workspace.canUndo, true);
+  const step = await workspace.undo();
+  assert.equal(step.key, '/b.zb');
+  assert.equal(held.get('/b.zb'), files['/b.zb']);
+});

@@ -25,7 +25,8 @@ import { assertLossless, pathOf, scan } from '../src/core/scanner.js';
 import { memoryStore } from '../src/core/stores.js';
 import { parseLiteral, sameValue } from '../src/core/values.js';
 import { Workspace } from '../src/core/workspace.js';
-import { compilePreview } from '../src/preview/build.js';
+import { zbImports } from '../src/core/imports.js';
+import { compilePreview, resolveKey } from '../src/preview/build.js';
 import { loadCompiler, root } from './helpers.js';
 
 const compiler = loadCompiler();
@@ -33,14 +34,16 @@ const dir = join(root, 'node_modules', 'zubra-ui', 'components');
 const sources = Object.fromEntries(readdirSync(dir).filter((name) => name.endsWith('.zb')).sort().map((name) => [`/components/${name}`, readFileSync(join(dir, name), 'utf8')]));
 const { components } = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
 
-const IMPORT = /\bimport\s+(?:[^'";]*?\sfrom\s+)?['"]\.\/([^'"]+\.zb)['"]/g;
-/** The file and every sibling `.zb` it imports, from the workspace's current texts. */
+/**
+ * The file and every `.zb` it imports, from the workspace's current texts. Imports are read as the
+ * controller reads them (src/core/imports.js zbImports: the <script> blocks, not comments or strings).
+ */
 function closure(texts, key) {
   const files = {};
   const visit = (k) => {
     if (k in files || !(k in texts)) return;
     files[k] = texts[k];
-    for (const match of texts[k].matchAll(IMPORT)) visit(`/components/${match[1]}`);
+    for (const { spec } of zbImports(texts[k])) if (/^\.{1,2}\//.test(spec) && /\.zb$/.test(spec)) visit(resolveKey(k, spec));
   };
   visit(key);
   return files;

@@ -3,6 +3,7 @@
 // `Workspace.edit`, `undo` and `redo`, so what the tests check is what the UI does.
 import { applyEdit } from './edit.js';
 import { scan } from './scanner.js';
+import { Conflict } from './stores.js';
 
 export class Workspace extends EventTarget {
   /**
@@ -92,11 +93,31 @@ export class Workspace extends EventTarget {
   async #undo() {
     const step = this.done.at(-1);
     if (!step) return null;
-    await this.store.write(step.key, step.before, step.after);
+    await this.#writeBack(step, step.before, step.after);
     this.files.set(step.key, step.before);
     this.undone.push(this.done.pop());
     this.#changed(step.key, 'undo');
     return step;
+  }
+
+  /**
+   * Write a history step's text back. A file another editor changed is a Conflict (the caller
+   * reloads it). One that can't be written at all (deleted, renamed, no longer UTF-8) would leave
+   * the step on top for good: its history is dropped, and the error says which file (`key`).
+   */
+  async #writeBack(step, text, expected) {
+    try {
+      await this.store.write(step.key, text, expected);
+    } catch (error) {
+      if (!(error instanceof Conflict)) {
+        this.files.delete(step.key);
+        this.done = this.done.filter((s) => s.key !== step.key);
+        this.undone = this.undone.filter((s) => s.key !== step.key);
+        this.#changed(step.key, 'gone');
+        if (error && typeof error === 'object') error.key = step.key;
+      }
+      throw error;
+    }
   }
 
   /** Make the last undone edit again. Returns the step, or null. */
@@ -107,7 +128,7 @@ export class Workspace extends EventTarget {
   async #redo() {
     const step = this.undone.at(-1);
     if (!step) return null;
-    await this.store.write(step.key, step.after, step.before);
+    await this.#writeBack(step, step.after, step.before);
     this.files.set(step.key, step.after);
     this.done.push(this.undone.pop());
     this.#changed(step.key, 'redo');

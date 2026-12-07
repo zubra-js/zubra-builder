@@ -97,7 +97,10 @@ export function applyEdit(compiler, path, text, edit, { format = 'if-clean' } = 
       throw new EditRefused('the edit would leave the file unreadable', error.diagnostics);
     }
     if (layout) {
-      next = next.slice(0, layout.start) + layout.text + next.slice(layout.end);
+      // fmt keeps CRLF but writes LF in a file of lone CRs: the layout's line breaks are the file's.
+      const eol = lineEnding(text);
+      const laid = eol === '\n' ? layout.text : layout.text.replace(/\r\n|\r|\n/g, eol);
+      next = next.slice(0, layout.start) + laid + next.slice(layout.end);
       formatted = true;
     }
   }
@@ -106,6 +109,13 @@ export function applyEdit(compiler, path, text, edit, { format = 'if-clean' } = 
     if (!check.ok) throw new EditRefused('the edit would leave the file unreadable', check.diagnostics);
   }
   return { text: next, changed: next !== text, formatted };
+}
+
+/** A text's line ending, by its first line break: `'\r\n'`, `'\r'` or `'\n'`. */
+function lineEnding(text) {
+  const at = text.search(/\r\n|\r|\n/);
+  if (at < 0) return '\n';
+  return text[at] === '\n' ? '\n' : text[at + 1] === '\n' ? '\r\n' : '\r';
 }
 
 /**
