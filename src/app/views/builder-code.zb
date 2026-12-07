@@ -2,32 +2,37 @@
   The Workbench: write a component's code, see it run, see what the compiler makes of it, and read
   what each part does. The controller (src/app/main.js) puts the editor in #code-host, the preview
   in #code-preview-host and an output viewer in #output-host.
-  @fires fileopen - A file was picked in the list; `detail` is its key.
+  @fires codeopen - A file was picked in the list; `detail` is its key. (Not `fileopen`: <builder-app> fires that
+    itself, and Zubra stops an inner event with a component's own event's name at the component.)
   @fires save - Save was pressed (Ctrl+S in the editor does the same).
   @fires tabchange - A tab was picked; `detail` is its id (explain, preview, or an output's id).
   @fires notepick - A note in Explain was picked; `detail` is its line.
-  @fires create - The New form was sent; `detail` is `{ kind, name, address, props, folder }`.
+  @fires newtoggle - New… was pressed (the controller shows or hides the form: it stays open when what was typed is refused).
+  @fires create - The New form was sent; `detail` is `{ kind, name, address, props, folder, link, uses }`: `link`, whether to add a
+    link to the new page in the app's menu; `uses`, the keys of the components it uses.
 -->
 <script>
   import { emit } from '@zubra/runtime'
   import 'zubra-ui/components/action-button.zb'
   import 'zubra-ui/components/alert-banner.zb'
+  import 'zubra-ui/components/check-box.zb'
   import 'zubra-ui/components/select-field.zb'
   import 'zubra-ui/components/text-field.zb'
   import 'zubra-ui/components/tree-view.zb'
 
-  let creating = false
   let kind = 'component'
   let name = ''
   let address = ''
   let props = ''
+  let link = true
+  let uses = []
   const kinds = [
     { value: 'component', label: 'A component (a building block)' },
     { value: 'page', label: 'A page (has an address)' },
     { value: 'frame', label: 'A frame (wraps pages)' },
   ]
   function send() {
-    emit('create', { kind, name, address, props, folder })
+    emit('create', { kind, name, address, props, folder: kind === 'component' ? folder : pagesFolder, link: kind === 'page' && canLink && link, uses: kind === 'frame' ? [] : uses })
   }
 </script>
 <style>
@@ -39,6 +44,8 @@
   .wb-dirty { color: var(--muted-foreground); font-size: 0.8rem; }
   .wb-new { display: grid; gap: 0.5rem; padding: 0.75rem; border-block-end: 1px solid var(--border); background: var(--muted); }
   .wb-new p { margin: 0; font-size: 0.82rem; color: var(--muted-foreground); }
+  .wb-uses { display: grid; gap: 0.3rem; margin: 0; padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); }
+  .wb-uses legend { font-size: 0.85rem; padding: 0 0.25rem; }
   .wb-code-host { min-block-size: 0; overflow: hidden; }
   .wb-side { display: grid; grid-template-rows: auto auto 1fr; min-block-size: 0; border-inline-start: 1px solid var(--border); position: relative; }
   .wb-tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.45rem 0.6rem; border-block-end: 1px solid var(--border); }
@@ -58,24 +65,32 @@
   .wb-problems { margin: 0.5rem 0.75rem; }
   .wb-problems ul { margin: 0; padding-inline-start: 1rem; font-size: 0.82rem; }
 </style>
-<builder-code file="" dirty={false} folder="" can-create={false} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
+<builder-code file="" dirty={false} folder="" pages-folder="" can-create={false} creating={false} can-link={false} frame="" blocks={[]} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
   <nav class="wb-files" aria-label="Files">
-    <tree-view zb-if={files.length > 0} id="code-files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)}></tree-view>
+    <tree-view zb-if={files.length > 0} id="code-files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('codeopen', event.detail)}></tree-view>
   </nav>
   <section class="wb-editor" aria-label="Code">
     <div class="wb-head">
       <span id="code-file" class="wb-file">{file || 'No file open'}</span>
       <span zb-if={dirty} id="code-dirty" class="wb-dirty">Not saved</span>
       <action-button id="code-save" variant="primary" size="sm" disabled={!dirty} onclick={() => emit('save')}>Save</action-button>
-      <action-button zb-if={canCreate} id="code-new" variant="outline" size="sm" onclick={() => (creating = !creating)}>New…</action-button>
+      <action-button zb-if={canCreate} id="code-new" variant="outline" size="sm" onclick={() => emit('newtoggle')}>New…</action-button>
     </div>
     <div zb-if={creating} id="code-new-form" class="wb-new" role="group" aria-label="Make a new file">
       <select-field id="new-kind" label="What to make" options={kinds} value={kind} onvaluechange={(event) => (kind = event.detail)}></select-field>
-      <text-field id="new-name" label="Its tag name" description="Lower case with a dash, like order-card: the HTML tag you will write to use it." value={name} oninput={(event) => (name = event.target.value)}></text-field>
-      <text-field zb-if={kind !== 'component'} id="new-address" label={kind === 'page' ? 'Its address' : 'The addresses it wraps'} description={kind === 'page' ? 'Like /orders or /orders/:id (:id is a part of the address the page reads).' : 'Like / (every page) or /shop (pages under /shop).'} value={address} oninput={(event) => (address = event.target.value)}></text-field>
-      <text-field id="new-props" label="Its props (optional)" description="Inputs, like function parameters: name: kind, separated by commas. Kinds: text, number, yes/no, list. Like: title: text, total: number" value={props} oninput={(event) => (props = event.target.value)}></text-field>
-      <p>It goes in {folder || 'the folder'}. The file is written for you; then it's yours to edit.</p>
-      <action-button id="new-make" variant="primary" size="sm" onclick={() => { send(); creating = false }}>Make it</action-button>
+      <text-field id="new-name" required label="Its tag name" description="Lower case with a dash, like order-card: the HTML tag you will write to use it." value={name} oninput={(event) => (name = event.target.value)}></text-field>
+      <text-field zb-if={kind !== 'component'} id="new-address" required={kind === 'page'} label={kind === 'page' ? 'Its address' : 'The addresses it wraps'} description={kind === 'page' ? 'Like /orders or /orders/:id (:id is a part of the address the page reads).' : 'Like / (every page) or /shop (pages under /shop).'} value={address} oninput={(event) => (address = event.target.value)}></text-field>
+      <text-field id="new-props" label="Its props" description="Inputs, like function parameters: name: kind, separated by commas. Kinds: text, number, yes/no, list. Like: title: text, total: number" value={props} oninput={(event) => (props = event.target.value)}></text-field>
+      <fieldset zb-if={blocks.length > 0 && kind !== 'frame'} id="new-uses" class="wb-uses">
+        <legend>It uses (optional)</legend>
+        <zb-each items={blocks} as="block" key={block.key}>
+          <check-box data-use={block.key} label={'<' + block.tag + '>'} description={block.key} checked={uses.includes(block.key)} oncheckedchange={(event) => (uses = event.detail ? [...uses, block.key] : uses.filter((key) => key !== block.key))}></check-box>
+        </zb-each>
+        <p>Each one is imported, and placed once in it: move it where it goes.</p>
+      </fieldset>
+      <check-box zb-if={kind === 'page' && canLink} id="new-link" label="Add a link to it in the app's menu" description={'In ' + frame + ', after the other links.'} checked={link} oncheckedchange={(event) => (link = event.detail)}></check-box>
+      <p>It goes in {(kind === 'component' ? folder : pagesFolder) || 'the folder'}. The file is written for you; then it's yours to edit.</p>
+      <action-button id="new-make" variant="primary" size="sm" onclick={send}>Make it</action-button>
     </div>
     <div id="code-host" class="wb-code-host"></div>
   </section>

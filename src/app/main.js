@@ -8,8 +8,9 @@ import './views/builder-app.zb';
 import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
-import { EditRefused } from '../core/edit.js';
-import { zbImports } from '../core/imports.js';
+import { addedErrors, compileErrors, EditRefused } from '../core/edit.js';
+import { relativeSpecifier, zbImports } from '../core/imports.js';
+import { addressProblem, appPlan, linkInFrame, suggestedAddress } from '../core/starter.js';
 import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
@@ -362,9 +363,16 @@ async function history(direction) {
   if (!state.workspace) return;
   // The history button that has the focus (pressed with the keyboard), if any.
   const from = document.activeElement?.closest?.('#undo, #redo') ?? null;
+  let step = null;
   try {
-    const step = await state.workspace[direction]();
-    if (step) status(`${direction === 'undo' ? 'Undid' : 'Redid'} ${step.label} in ${step.key}.`);
+    step = await state.workspace[direction]();
+    if (step) {
+      const files = step.keys?.length > 1 ? ` (${step.keys.length} files)` : ` in ${step.key}`;
+      status(`${direction === 'undo' ? 'Undid' : 'Redid'} ${step.label}${files}.`);
+      // Files made or taken away: list the folder again, and read the Map again when it is next shown.
+      if (step.keys?.length > 1 || step.before === null || step.after === null) await rescan({ undone: true });
+      state.mapStale = true;
+    }
   } catch (error) {
     if (error instanceof Conflict) {
       status(`${error.message}. Reloaded it; its undo history is gone.`, 'danger');
@@ -376,8 +384,17 @@ async function history(direction) {
       await rescan();
     } else status(`Couldn't ${direction}: ${error.message}`, 'danger');
   }
+  // A new app undone leaves the folder with nothing to open: back to its start, the answers as
+  // they were. Redone, it is the app again.
+  const editable = state.keys.filter((key) => !isJsx(key));
+  if (step && state.mode === 'folder' && !editable.length && state.view !== 'start') await showStart();
+  else if (step && state.view === 'start' && editable.length) {
+    await openFile(await firstFile(editable));
+    await setView('map');
+  }
   await refresh();
   if (state.view === 'code') await showCode();
+  if (state.view === 'map' && state.mapStale) await buildMap();
   // A button disabled under the focus drops it to the page: keep it on the history buttons.
   if (from) {
     await new Promise(requestAnimationFrame);
@@ -415,6 +432,7 @@ async function openLibrary(name) {
   app.opened = true;
   app.component = name;
   await openFile(key);
+  if (state.view === 'start') await setView('design');
 }
 
 /** Before an edit is written: it may add no compile error (src/app/commit.js `verifier`). */
@@ -440,11 +458,29 @@ async function openDirectory(handle) {
   state.map = null; // another app: its map is read when the Map is opened
   app.component = '';
   app.files = treeOf(state.keys);
-  app.expanded = state.keys.flatMap((key) => key.split('/').slice(1, -1).map((_, i, parts) => `/${parts.slice(0, i + 1).join('/')}`));
+  app.expanded = foldersOf(state.keys);
   const editable = state.keys.filter((key) => !isJsx(key));
-  if (editable.length) await openFile(await firstFile(editable));
-  else status('No .zb files in that folder.');
+  if (editable.length) {
+    await openFile(await firstFile(editable));
+    if (state.view === 'start') await setView('design');
+    return;
+  }
+  // Nothing to open: nothing of the last folder (or Zubra UI) stays up as if it were this one's.
+  state.entry = null;
+  state.selection = null;
+  state.inspecting = null;
+  state.devtools = null;
+  app.current = '';
+  app.problems = '';
+  placeholder('No components yet', 'This folder has no .zb files. Start an app in it, or open another folder.');
+  Object.assign(inspector(), { heading: 'Nothing selected', location: '', file: '', line: 0, tag: '', rows: [], note: '', trail: [], usage: '', install: '', usageFrom: '' });
+  syncButtons();
+  status('This folder has no .zb files yet: say what your app is called and which pages it has, and the Builder writes them.');
+  await showStart();
 }
+
+/** Every folder that holds one of `keys`, for the file tree to show open. */
+const foldersOf = (keys) => [...new Set(keys.flatMap((key) => key.split('/').slice(1, -1).map((_, i, parts) => `/${parts.slice(0, i + 1).join('/')}`)))];
 
 /** The file to open first: one no other file imports (a page or an outer component). */
 async function firstFile(keys) {
@@ -526,19 +562,22 @@ async function selectHost() {
  * List the folder again (a file was deleted, renamed or added outside the Builder). If the open
  * file is gone, nothing is open.
  */
-async function rescan() {
+async function rescan({ undone = false } = {}) {
   if (state.mode !== 'folder') return;
   state.keys = await state.workspace.keys();
   state.sources.relist(state.keys);
   app.files = treeOf(state.keys);
+  for (const key of state.sources.drafts()) if (!state.keys.includes(key)) state.sources.draft(key, null);
   if (state.entry && !state.keys.includes(state.entry)) {
-    status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
+    // Taken away by an undo (the status line says so already), or by another editor.
+    if (!undone) status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
     state.entry = null;
     state.selection = null;
     state.inspecting = null;
     app.current = '';
     app.problems = '';
-    placeholder('File gone', 'The file that was open is no longer in the folder. Pick another one.');
+    if (undone) placeholder('Nothing open', 'The undo took away the file that was open. Pick another one, or Redo.');
+    else placeholder('File gone', 'The file that was open is no longer in the folder. Pick another one.');
     Object.assign(inspector(), { heading: 'Nothing selected', location: '', file: '', line: 0, tag: '', rows: [], note: '', trail: [], usage: '', install: '', usageFrom: '' });
   }
 }
@@ -601,8 +640,9 @@ function renderMap() {
  * Leaving Code saves what was typed (one undo step), so the other views show the file as it is.
  */
 async function setView(view) {
-  if (view !== 'map' && view !== 'design' && view !== 'code') return;
-  if ((view === 'map' || view === 'code') && !app.opened) return;
+  if (!['map', 'design', 'code', 'start'].includes(view)) return;
+  if (view !== 'design' && !app.opened) return;
+  if (view === 'start' && state.mode !== 'folder') return;
   if (state.view === 'code' && view !== 'code') await saveDrafts('Saved what you typed before leaving the code.');
   const before = state.view ?? 'design';
   state.view = view;
@@ -633,6 +673,10 @@ async function showCode() {
     files: app.files, expanded: app.expanded, current: state.entry ?? '',
     canCreate: state.mode === 'folder' || state.mode === 'library',
     folder: newFileFolder(),
+    pagesFolder: pagesFolder(),
+    canLink: Boolean(frameKey()),
+    frame: frameKey() ?? '',
+    blocks: await buildingBlocks(),
   });
   if (!state.entry) {
     Object.assign(view, { file: '', dirty: false, notes: [], tabs: [], problems: [], about: 'Open a file to edit its code.' });
@@ -735,35 +779,202 @@ async function saveDrafts(note) {
   status(note);
 }
 
-/** Where a new file goes: beside the open file, else the app's components folder. */
+/** Where a new component goes: beside the open file, else the app's components folder. */
 function newFileFolder() {
   if (state.entry) return state.entry.split('/').slice(0, -1).join('/') || '/';
-  return state.map?.componentsRoot?.key ?? '/';
+  return componentsFolder() ?? '/';
 }
 
-/** The New form: make a component, page or frame (src/core/scaffold.js), then open it. */
-async function createFile({ kind, name, address, props, folder } = {}) {
+/**
+ * The app's components folder: as the Map found it, else the folder of its one app.zb (the
+ * router's shell), else `/components` if there is one; null if none of those.
+ */
+function componentsFolder() {
+  if (state.mode !== 'folder') return null;
+  if (state.map?.componentsRoot?.key && state.mapFor === state.workspace) return state.map.componentsRoot.key;
+  const shells = state.keys.filter((key) => /\/app\.zb$/.test(key) && !/\/(?:tests?|e2e|fixtures?|examples?|spikes?)\//i.test(key));
+  if (shells.length === 1 && shells[0] !== '/app.zb') return shells[0].replace(/\/app\.zb$/, '');
+  return state.keys.some((key) => key.startsWith('/components/')) ? '/components' : null;
+}
+
+/** Where a new page or frame goes: the components folder (the router reads every page from it). */
+const pagesFolder = () => componentsFolder() ?? newFileFolder();
+
+/** The app's frame (its shell, app.zb), or null. */
+function frameKey() {
+  const folder = componentsFolder();
+  return folder && state.keys.includes(`${folder}/app.zb`) ? `${folder}/app.zb` : null;
+}
+
+/**
+ * The folder's building blocks, for a new file to use: every component that isn't a page, a
+ * frame, the shell or the error page, by tag. (A file that can't be read is left out.)
+ */
+async function buildingBlocks() {
+  if (state.mode !== 'folder') return [];
+  const blocks = [];
+  for (const key of state.keys) {
+    if (isJsx(key) || /\/(?:app|error)\.zb$/.test(key)) continue;
+    let text;
+    try { text = await state.sources.text(key); } catch { continue; }
+    if (/['"]use (?:route|layout)\b/.test(text)) continue;
+    const tag = scan(text).host?.name;
+    if (tag && tag.includes('-')) blocks.push({ key, tag });
+  }
+  return blocks;
+}
+
+/** The file whose component is `<tag>`, or null. */
+async function tagOwner(tag) {
+  for (const key of state.keys) {
+    if (isJsx(key)) continue;
+    try { if (scan(await state.sources.text(key)).host?.name === tag) return key; } catch { /* unreadable: opening it says why */ }
+  }
+  return null;
+}
+
+/** A page's words, from its tag: `order-history-page` → `Order history`. */
+const titleOf = (tag) => {
+  const words = tag.replace(/-page$/, '').replace(/-/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+/**
+ * The New form: make a component, page or frame (src/core/scaffold.js), with the components it
+ * uses imported and placed, and for a page, its link in the app's menu (src/core/starter.js
+ * `linkInFrame`): one change, one undo step. Then open it. When what was typed is refused, the form
+ * stays open, and the status line says why.
+ */
+async function createFile({ kind, name, address, props, folder, link = false, uses = [] } = {}) {
   const tag = String(name ?? '').trim();
+  const page = kind === 'page';
+  const route = page ? String(address ?? '').trim() : '';
   const parsed = String(props ?? '').split(',').map((part) => part.trim()).filter(Boolean).map((part) => {
     const [propName, propKind = 'text'] = part.split(':').map((s) => s.trim());
     return { name: propName, kind: propKind };
   });
-  const made = componentFile({ tag, props: parsed, slot: kind === 'component', route: kind === 'page' ? String(address ?? '').trim() : '', layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '' });
+  const key = `${!folder || folder === '/' ? '' : folder}/${tag}.zb`;
+  if (page) {
+    const problem = addressProblem(route);
+    if (problem) { status(`The page's address: ${problem}`, 'danger'); return; }
+  }
+  // The person's typing first, so what is made next is made from the files as they now are.
+  await saveDrafts('Saved what you typed before making the new file.');
+  if (state.sources.drafts().length) return; // not saved: the status line says why
+  // One tag, one component: the server refuses two files that define the same element.
+  const taken = await tagOwner(tag);
+  if (taken && taken !== key) { status(`<${tag}> is already the component in ${taken}: pick another name.`, 'danger'); return; }
+  const blocks = await buildingBlocks();
+  const used = (Array.isArray(uses) ? uses : []).map((use) => blocks.find((block) => block.key === use)).filter(Boolean)
+    .map((block) => ({ path: relativeSpecifier(key, block.key), tag: block.tag }));
+  const made = componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '' });
   if (!made.ok) { status(made.error, 'danger'); return; }
-  const key = `${folder === '/' ? '' : folder}/${tag}.zb`;
+  const changes = [{ key, text: made.text, create: true }];
+  // The page's link in the app's menu, if the menu has one place for it and it still compiles.
+  let linked = '';
+  let unlinked = '';
+  const frame = frameKey();
+  if (page && link && frame && frame !== key) {
+    try {
+      const before = await state.workspace.read(frame);
+      const result = linkInFrame(before, { address: route, title: titleOf(tag) });
+      if (!result.ok) unlinked = result.why;
+      else if (addedErrors(state.compiler, frame, await closure(frame), before, result.text).length) unlinked = 'it wouldn\'t compile with the link';
+      else { changes.push({ key: frame, text: result.text, from: before }); linked = frame; }
+    } catch (error) {
+      unlinked = unreadable(error);
+    }
+  }
   try {
-    await saveDrafts('Saved what you typed before making the new file.');
-    await state.workspace.create(key, made.text, `new ${tag}`);
+    await state.workspace.change(changes, `new ${tag}`);
   } catch (error) {
-    status(error instanceof Conflict ? `${key} already exists: pick another name.` : `Couldn't make ${key}: ${error.message}`, 'danger');
+    status(error instanceof Conflict ? (error.key === key ? `${key} already exists: pick another name.` : `${error.message}. Nothing was made.`) : `Couldn't make ${key}: ${error.message}`, 'danger');
     return;
   }
   state.keys = [...new Set([...state.keys, key])].sort();
   state.sources.relist(state.keys);
   if (state.mode === 'folder') app.files = treeOf(state.keys);
   state.mapStale = true;
-  status(`Made ${key}. It's yours: edit it here.`, 'success');
+  if (codeView()) codeView().creating = false;
+  const linkNote = linked ? ` Its link is in ${linked}'s menu.` : unlinked ? ` Its link wasn't added to ${frame}: ${unlinked}. Add <a href="${route}"> where you want it.` : '';
   await openFile(key);
+  status(`Made ${key}.${linkNote} It's yours: edit it here. Undo takes it away${linked ? ', link and all' : ''}.`, linked || !unlinked ? 'success' : 'neutral');
+}
+
+// ---- Start an app: a new app's files, from its name and pages (src/core/starter.js) ------------
+
+const startView = () => app.querySelector('builder-start');
+/** The files a new app can't be made over: if any is in the folder, say so before anything is written. */
+const STARTER_FIXED = ['/package.json', '/server.js', '/README.md', '/.gitignore', '/components/app.zb', '/components/error.zb'];
+
+/** The start of an app in the open folder: the answers so far (kept through an undo of the app). */
+async function showStart() {
+  const folder = state.folderHandle?.name ?? '';
+  if (!state.start || state.start.workspace !== state.workspace) {
+    const taken = [];
+    for (const key of STARTER_FIXED) {
+      try { await state.workspace.store.read(key); taken.push(key); } catch { /* not there: good */ }
+    }
+    state.start = { workspace: state.workspace, name: folder.replace(/[-_]+/g, ' ').trim(), pages: [{ id: 'p1', title: 'Home', address: '/', auto: true }], next: 2, taken };
+  }
+  renderStart();
+  await setView('start');
+}
+
+/** Give the start view the answers, and the files they make or what is wrong with them. */
+function renderStart() {
+  const view = startView();
+  if (!view || !state.start) return;
+  const { name, pages, taken } = state.start;
+  const plan = appPlan({ name, pages });
+  const error = taken.length
+    ? `This folder already has ${taken.map((key) => key.slice(1)).join(', ')}: the Builder only starts an app where it would write nothing over. Pick an empty folder with New app….`
+    : plan.ok ? '' : plan.error;
+  Object.assign(view, {
+    folder: state.folderHandle?.name ?? '',
+    name,
+    pages: pages.map(({ id, title, address }, i) => ({ id, n: i + 1, title, address })),
+    files: plan.ok ? plan.files.map(({ key, why }) => ({ key, why })) : [],
+    error,
+  });
+}
+
+function startAnswer(change) {
+  if (!state.start) return;
+  change(state.start);
+  renderStart();
+}
+
+/** Write the app: every file as one change (one undo step), then show it on the Map. */
+async function makeApp() {
+  if (!state.start || state.mode !== 'folder') return;
+  const { name, pages } = state.start;
+  const plan = appPlan({ name, pages });
+  if (!plan.ok || state.start.taken.length) return renderStart();
+  const files = Object.fromEntries(plan.files.map(({ key, text }) => [key, text]));
+  const broken = plan.files.filter(({ key }) => key.endsWith('.zb')).find(({ key }) => compileErrors(state.compiler, key, files).length);
+  if (broken) {
+    status(`${broken.key.slice(1)} wouldn't compile: ${compileErrors(state.compiler, broken.key, files)[0].message}. Nothing was written.`, 'danger');
+    return;
+  }
+  const workspace = state.workspace;
+  try {
+    await workspace.change(plan.files.map(({ key, text }) => ({ key, text, create: true })), `new app ${name.trim()}`);
+  } catch (error) {
+    if (state.workspace === workspace) status(error instanceof Conflict ? `${error.key.slice(1)} is already in this folder, so nothing was written: start the app in an empty folder.` : `Couldn't make the app: ${error.message}. Nothing was written.`, 'danger');
+    return;
+  }
+  // Another folder (or Zubra UI) opened meanwhile: the app is written, in its folder; this one is shown.
+  if (state.workspace !== workspace) return;
+  await rescan();
+  app.expanded = foldersOf(state.keys);
+  state.mapStale = true;
+  syncButtons();
+  const home = plan.pages.find((page) => page.address === '/');
+  await openFile(home.key);
+  state.mapSelected = home.key;
+  await setView('map');
+  status(`Made ${plan.files.length} files: your app is on the Map. One Undo takes them all away. To run it, in a terminal in this folder: npm install, then npm run dev.`, 'success');
 }
 
 function wire() {
@@ -773,12 +984,15 @@ function wire() {
     if (!('showDirectoryPicker' in window)) { status('Opening a folder needs the File System Access API (Chrome, Edge).', 'danger'); return; }
     try { await openDirectory(await showDirectoryPicker({ mode: 'readwrite' })); } catch (error) { if (error.name !== 'AbortError') status(error.message, 'danger'); }
   });
-  app.addEventListener('fileopen', (event) => {
+  // A file picked in Design's tree (fileopen) or the Code view's list (codeopen).
+  const pickFile = (event) => {
     if (typeof event.detail !== 'string' || !state.keys.includes(event.detail)) return;
     // The open file picked again: its component, as when it was opened.
     if (event.detail === state.entry) selectHost();
     else openFile(event.detail);
-  });
+  };
+  app.addEventListener('fileopen', pickFile);
+  app.addEventListener('codeopen', pickFile);
   // From the keyboard, the step pressed becomes the current one (disabled), or the trail goes:
   // the focus moves to the trail's first step still enabled, or the first prop.
   app.addEventListener('selectpath', async (event) => {
@@ -817,6 +1031,33 @@ function wire() {
   });
   app.addEventListener('notepick', (event) => { if (Number.isInteger(event.detail)) editor?.goTo(event.detail); });
   app.addEventListener('create', (event) => createFile(event.detail));
+  app.addEventListener('newtoggle', () => { if (codeView()) codeView().creating = !codeView().creating; });
+  // Start an app (builder-start.zb): the answers, then the files.
+  app.addEventListener('startname', (event) => startAnswer((start) => { start.name = String(event.detail ?? ''); }));
+  app.addEventListener('startpage', (event) => startAnswer((start) => {
+    const { id, field, value } = event.detail ?? {};
+    const page = start.pages.find((p) => p.id === id);
+    if (!page || (field !== 'title' && field !== 'address')) return;
+    page[field] = String(value ?? '');
+    // The address follows the name until it is typed itself.
+    if (field === 'address') page.auto = false;
+    else if (page.auto) page.address = suggestedAddress(page.title, start.pages[0] === page);
+  }));
+  app.addEventListener('startadd', () => startAnswer((start) => {
+    const id = `p${start.next++}`;
+    start.pages.push({ id, title: '', address: '', auto: true });
+  }));
+  app.addEventListener('startremove', (event) => startAnswer((start) => {
+    if (start.pages.length > 1) start.pages = start.pages.filter((p) => p.id !== event.detail);
+  }));
+  app.addEventListener('startmake', () => makeApp());
+  app.addEventListener('newapp', async () => {
+    if (!('showDirectoryPicker' in window)) { status('Starting an app needs the File System Access API (Chrome, Edge).', 'danger'); return; }
+    try {
+      await openDirectory(await showDirectoryPicker({ mode: 'readwrite' }));
+      if (state.view !== 'start') status('That folder already has Zubra components, so it is open as it is. To start a new app, pick an empty folder.');
+    } catch (error) { if (error.name !== 'AbortError') status(error.message, 'danger'); }
+  });
   app.addEventListener('variantschange', (event) => {
     state.variants = Boolean(event.detail);
     app.variants = state.variants;
