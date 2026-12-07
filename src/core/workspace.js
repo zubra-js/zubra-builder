@@ -83,6 +83,47 @@ export class Workspace extends EventTarget {
     return { changed: true, formatted: result.formatted, before, after: result.text, warning };
   }
 
+  /**
+   * Save a whole new text for a file, as written by the person in the code editor: one undo step.
+   * Unlike `edit`, nothing is laid out and nothing is refused for not compiling (the person is
+   * writing; the Workbench shows the problems). Another editor's change is still never overwritten
+   * (a Conflict). Returns `{ changed, before, after }`.
+   */
+  replace(key, text, label = 'save') {
+    return this.serial(async () => {
+      const before = await this.read(key);
+      if (before === text) return { changed: false, before, after: before };
+      await this.store.write(key, text, before);
+      this.#record(key, before, text, label, 'edit');
+      return { changed: true, before, after: text };
+    });
+  }
+
+  /**
+   * Make a new file: one undo step (undo removes it, if nobody changed it since). Throws a
+   * Conflict if a file is already there.
+   */
+  create(key, text, label = `new ${key}`) {
+    return this.serial(async () => {
+      await this.store.write(key, text, null);
+      this.#record(key, null, text, label, 'create');
+      return { changed: true, before: null, after: text };
+    });
+  }
+
+  #record(key, before, after, label, cause) {
+    this.#hold(key, after);
+    this.done.push({ key, before, after, label });
+    this.undone.length = 0;
+    this.#changed(key, cause);
+  }
+
+  /** The held text of a file; null: it doesn't exist (any more). */
+  #hold(key, text) {
+    if (text === null) this.files.delete(key);
+    else this.files.set(key, text);
+  }
+
   get canUndo() { return this.done.length > 0; }
   get canRedo() { return this.undone.length > 0; }
 
@@ -95,7 +136,7 @@ export class Workspace extends EventTarget {
     const step = this.done.at(-1);
     if (!step) return null;
     await this.#writeBack(step, step.before, step.after);
-    this.files.set(step.key, step.before);
+    this.#hold(step.key, step.before);
     this.undone.push(this.done.pop());
     this.#changed(step.key, 'undo');
     return step;
@@ -130,7 +171,7 @@ export class Workspace extends EventTarget {
     const step = this.undone.at(-1);
     if (!step) return null;
     await this.#writeBack(step, step.after, step.before);
-    this.files.set(step.key, step.after);
+    this.#hold(step.key, step.after);
     this.done.push(this.undone.pop());
     this.#changed(step.key, 'redo');
     return step;

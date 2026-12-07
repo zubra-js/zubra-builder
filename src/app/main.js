@@ -21,6 +21,10 @@ import { inspectorRows } from './inspector.js';
 import { instanceFor } from './instance.js';
 import { usageOf, variantsOf } from './usage.js';
 import { mapViewOf } from './map-view.js';
+import { createEditor, createViewer } from './code-editor.js';
+import { explain } from '../core/explain.js';
+import { outputsOf } from '../core/outputs.js';
+import { componentFile } from '../core/scaffold.js';
 
 const app = document.querySelector('builder-app');
 
@@ -45,7 +49,8 @@ const state = {
 
 /** The inspector, once <builder-app> has rendered it. */
 const inspector = () => app.querySelector('builder-inspector');
-const previewHost = () => app.querySelector('#preview-host');
+// The preview goes in the Design pane, or in the Workbench's Preview tab when Code is shown.
+const previewHost = () => app.querySelector(state.view === 'code' ? '#code-preview-host' : '#preview-host');
 
 /**
  * A file's import specifiers: a `.zb`'s `<script>` blocks, or a whole `.js` module. Comments and
@@ -140,7 +145,7 @@ async function closure(entry) {
       // it is there now (it joins the list and the tree).
       if (!known.has(key) && !(await added(key))) return;
       try {
-        files[key] = await state.workspace.read(key);
+        files[key] = await readText(key);
       } catch (error) {
         // An import that can't be read (not UTF-8): compilePreview reports the import. The entry
         // itself, or a file that is gone, goes to the caller.
@@ -572,6 +577,7 @@ async function history(direction) {
     } else status(`Couldn't ${direction}: ${error.message}`, 'danger');
   }
   await refresh();
+  if (state.view === 'code') await showCode();
   // A button disabled under the focus drops it to the page: keep it on the history buttons.
   if (from) {
     await new Promise(requestAnimationFrame);
@@ -698,6 +704,7 @@ async function openFile(key) {
   const doc = scan(text);
   if (doc.host) state.selection = { path: pathOf(doc, doc.host) };
   await refresh();
+  if (state.view === 'code') await showCode();
 }
 
 /** Why a file can't be read, in words. */
@@ -790,13 +797,181 @@ function renderMap() {
   if (view && state.map) Object.assign(view, mapViewOf(state.map, state.mapSelected));
 }
 
-/** Map or Design. The map is read when it is first shown, and again after the app changed. */
+/**
+ * Map, Design or Code. The map is read when it is first shown, and again after the app changed.
+ * Leaving Code saves what was typed (one undo step), so the other views show the file as it is.
+ */
 async function setView(view) {
-  if (view !== 'map' && view !== 'design') return;
-  if (view === 'map' && !app.opened) return;
+  if (view !== 'map' && view !== 'design' && view !== 'code') return;
+  if ((view === 'map' || view === 'code') && !app.opened) return;
+  if (state.view === 'code' && view !== 'code') await saveDrafts('Saved what you typed before leaving the code.');
+  const before = state.view ?? 'design';
   state.view = view;
   app.view = view;
   if (view === 'map' && (!state.map || state.mapFor !== state.workspace || state.mapStale)) await buildMap();
+  // The preview moves with the view: it is drawn again in the pane now shown.
+  if ((view === 'code') !== (before === 'code') && view !== 'map') await refresh();
+  if (view === 'code') await showCode();
+}
+
+// ---- The Workbench: write the code, see it run, see what it becomes ---------------------------
+
+state.drafts = new Map(); // key → text typed in the editor and not saved yet
+state.codeTab = 'explain';
+let editor = null;
+let viewer = null;
+let codeTimer = null;
+let codeOutputs = [];
+
+/** A file's text as the person sees it: what they typed and haven't saved, else the file. */
+async function readText(key) {
+  return state.drafts.has(key) ? state.drafts.get(key) : state.workspace.read(key);
+}
+
+const codeView = () => app.querySelector('builder-code');
+
+/** Put the open file in the editor (its draft, if there is one) and show what it makes. */
+async function showCode() {
+  const view = codeView();
+  if (!view) return;
+  editor ??= createEditor(view.querySelector('#code-host'), { onChange: codeChanged, onSave: () => saveCode() });
+  viewer ??= createViewer(view.querySelector('#output-host'));
+  Object.assign(view, {
+    files: app.files, expanded: app.expanded, current: state.entry ?? '',
+    canCreate: state.mode === 'folder' || state.mode === 'library',
+    folder: newFileFolder(),
+  });
+  if (!state.entry) {
+    Object.assign(view, { file: '', dirty: false, notes: [], tabs: [], problems: [], about: 'Open a file to edit its code.' });
+    return;
+  }
+  editor.set(await readText(state.entry));
+  await renderCode();
+}
+
+/** The person typed: keep it as a draft, and show what it makes a moment after they stop. */
+function codeChanged(text) {
+  if (!state.entry) return;
+  const saved = state.workspace.files.get(state.entry);
+  if (text === saved) state.drafts.delete(state.entry);
+  else state.drafts.set(state.entry, text);
+  codeView().dirty = state.drafts.has(state.entry);
+  clearTimeout(codeTimer);
+  codeTimer = setTimeout(async () => {
+    await renderCode();
+    // The preview is drawn while its tab shows (an iframe in a hidden pane isn't).
+    if (state.codeTab === 'preview') await refresh();
+  }, 300);
+}
+
+/**
+ * Compile the open file (its draft) every way the compiler can, and say what each part does
+ * (src/core/outputs.js, src/core/explain.js).
+ */
+async function renderCode() {
+  const view = codeView();
+  if (!view || !state.entry || isJsx(state.entry)) return;
+  const key = state.entry;
+  const files = await closure(key);
+  const text = files[key] ?? '';
+  codeOutputs = outputsOf(state.compiler, key, files);
+  let info = null;
+  try { info = JSON.parse(codeOutputs.find((o) => o.id === 'interface')?.text || 'null'); } catch { info = null; }
+  const failed = codeOutputs.find((o) => o.id === 'js' && !o.ok) ?? codeOutputs.find((o) => !o.ok && !o.note);
+  const problems = (failed?.problems ?? []).map((p, i) => ({ id: `${i}`, text: `${p.line ? `Line ${p.line}: ` : ''}${p.message}${p.code ? ` (${p.code})` : ''}`, ...p }));
+  editor.problems(failed?.problems ?? []);
+  const tabs = [
+    { id: 'explain', label: 'Explain' },
+    { id: 'preview', label: 'Preview' },
+    ...codeOutputs.map((o) => ({ id: o.id, label: o.label, failed: !o.ok && !o.note })),
+  ];
+  if (!tabs.some((t) => t.id === state.codeTab)) state.codeTab = 'explain';
+  Object.assign(view, { file: key, dirty: state.drafts.has(key), notes: explain(text, { interface: info }), tabs, tab: state.codeTab, problems });
+  showTab();
+}
+
+/** The picked tab: its words, and for an output, its text. */
+function showTab() {
+  const view = codeView();
+  const tab = state.codeTab;
+  view.tab = tab;
+  if (tab === 'explain') view.about = 'What each part of this file does, in JavaScript terms. Pick one to see it in the code.';
+  else if (tab === 'preview') view.about = 'The component running, from the code as it is in the editor (saved or not). Click in it to pick an element; Design edits its props.';
+  else {
+    const output = codeOutputs.find((o) => o.id === tab);
+    if (!output) return;
+    view.about = `${output.about}${output.note ? ` ${output.note}` : ''}`;
+    viewer.show(output.ok ? output.text : output.note ?? output.problems.map((p) => `${p.line ? `line ${p.line}: ` : ''}${p.message}`).join('\n'), output.ok ? output.language : 'html');
+  }
+}
+
+/** Save the open file's draft: one undo step. Returns whether something was written. */
+async function saveCode() {
+  const key = state.entry;
+  if (!key || !state.drafts.has(key)) return false;
+  const text = state.drafts.get(key);
+  try {
+    const result = await state.workspace.replace(key, text, 'code');
+    state.drafts.delete(key);
+    state.mapStale = true;
+    syncButtons();
+    if (codeView()) codeView().dirty = false;
+    status(result.changed ? `Saved ${key}.` : 'No change.', 'success');
+    return result.changed;
+  } catch (error) {
+    if (error instanceof Conflict) status(`${error.message}. Your text is still in the editor: copy it, then reopen the file.`, 'danger');
+    else status(`Not saved: ${error.message}`, 'danger');
+    return false;
+  }
+}
+
+/** Save every draft (before leaving the code, or opening another file). */
+async function saveDrafts(note) {
+  if (!state.drafts.size) return;
+  const keys = [...state.drafts.keys()];
+  for (const key of keys) {
+    const text = state.drafts.get(key);
+    try {
+      await state.workspace.replace(key, text, 'code');
+      state.drafts.delete(key);
+    } catch (error) {
+      status(`${key} wasn't saved: ${error.message}`, 'danger');
+      return;
+    }
+  }
+  state.mapStale = true;
+  syncButtons();
+  status(note);
+}
+
+/** Where a new file goes: beside the open file, else the app's components folder. */
+function newFileFolder() {
+  if (state.entry) return state.entry.split('/').slice(0, -1).join('/') || '/';
+  return state.map?.componentsRoot?.key ?? '/';
+}
+
+/** The New form: make a component, page or frame (src/core/scaffold.js), then open it. */
+async function createFile({ kind, name, address, props, folder } = {}) {
+  const tag = String(name ?? '').trim();
+  const parsed = String(props ?? '').split(',').map((part) => part.trim()).filter(Boolean).map((part) => {
+    const [propName, propKind = 'text'] = part.split(':').map((s) => s.trim());
+    return { name: propName, kind: propKind };
+  });
+  const made = componentFile({ tag, props: parsed, slot: kind === 'component', route: kind === 'page' ? String(address ?? '').trim() : '', layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '' });
+  if (!made.ok) { status(made.error, 'danger'); return; }
+  const key = `${folder === '/' ? '' : folder}/${tag}.zb`;
+  try {
+    await saveDrafts('Saved what you typed before making the new file.');
+    await state.workspace.create(key, made.text, `new ${tag}`);
+  } catch (error) {
+    status(error instanceof Conflict ? `${key} already exists: pick another name.` : `Couldn't make ${key}: ${error.message}`, 'danger');
+    return;
+  }
+  state.keys = [...new Set([...state.keys, key])].sort();
+  if (state.mode === 'folder') app.files = treeOf(state.keys);
+  state.mapStale = true;
+  status(`Made ${key}. It's yours: edit it here.`, 'success');
+  await openFile(key);
 }
 
 function wire() {
@@ -841,6 +1016,15 @@ function wire() {
     if (event.detail !== state.entry) await openFile(event.detail);
   });
   app.addEventListener('refresh', () => buildMap());
+  app.addEventListener('save', () => saveCode());
+  app.addEventListener('tabchange', async (event) => {
+    if (typeof event.detail !== 'string') return;
+    state.codeTab = event.detail;
+    showTab();
+    if (event.detail === 'preview') await refresh();
+  });
+  app.addEventListener('notepick', (event) => { if (Number.isInteger(event.detail)) editor?.goTo(event.detail); });
+  app.addEventListener('create', (event) => createFile(event.detail));
   app.addEventListener('variantschange', (event) => {
     state.variants = Boolean(event.detail);
     app.variants = state.variants;

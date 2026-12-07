@@ -8,6 +8,9 @@
 //   read(key): Promise<string>;
 //   write(key, text, expected): Promise<void>;   // throws a Conflict if the file isn't `expected`
 // }
+//
+// `write` also creates and removes: `expected` null means the file must not exist yet (it is
+// created, with its folders); `text` null removes the file (only if it is still `expected`).
 
 /** Component files: `.zb`, and JSX components (`.zb.tsx`, `.zb.jsx`), which the Builder previews but never edits. */
 export const COMPONENT_FILE = /\.zb(?:\.[jt]sx)?$/;
@@ -34,8 +37,9 @@ export function memoryStore(files, { name = 'memory', writable = true } = {}) {
     },
     async write(key, text, expected) {
       if (!writable) throw new ReadOnly(`${name} is read-only`);
-      if (held.get(key) !== expected) throw new Conflict(key);
-      held.set(key, text);
+      if ((held.get(key) ?? null) !== expected) throw new Conflict(key);
+      if (text === null) held.delete(key);
+      else held.set(key, text);
     },
     /** The text as stored (for tests and for Save as…). */
     peek: (key) => held.get(key),
@@ -84,8 +88,30 @@ export function directoryStore(root) {
       return readText(await handleFor(key));
     },
     async write(key, text, expected) {
+      const parts = key.split('/').filter(Boolean);
+      if (expected === null) {
+        // Create: the file must not exist yet (folders are made as needed).
+        let dir = root;
+        for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+        const exists = await dir.getFileHandle(parts.at(-1)).then(() => true, () => false);
+        if (exists) throw new Conflict(key);
+        const handle = await dir.getFileHandle(parts.at(-1), { create: true });
+        handles.set(key, handle);
+        const writable = await handle.createWritable();
+        await writable.write(new TextEncoder().encode(text));
+        await writable.close();
+        return;
+      }
       const handle = await handleFor(key);
       if ((await readText(handle)) !== expected) throw new Conflict(key);
+      if (text === null) {
+        // Remove: only the file the Builder created and nobody changed since.
+        let dir = root;
+        for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+        await dir.removeEntry(parts.at(-1));
+        handles.delete(key);
+        return;
+      }
       const writable = await handle.createWritable();
       await writable.write(new TextEncoder().encode(text));
       await writable.close();
