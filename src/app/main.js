@@ -9,10 +9,11 @@ import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
 import { EditRefused } from '../core/edit.js';
-import { importersIn, importSpecifiers, zbImports } from '../core/imports.js';
+import { zbImports } from '../core/imports.js';
+import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
-import { COMPONENT_FILE, Conflict, directoryStore, memoryStore } from '../core/stores.js';
+import { Conflict, directoryStore, memoryStore } from '../core/stores.js';
 import { Workspace } from '../core/workspace.js';
 import { compilePreview, isJsx, previewDocument, previewModules, resolveKey } from '../preview/build.js';
 import { propCommit, resetCommit, verifier } from './commit.js';
@@ -52,37 +53,6 @@ const inspector = () => app.querySelector('builder-inspector');
 // The preview goes in the Design pane, or in the Workbench's Preview tab when Code is shown.
 const previewHost = () => app.querySelector(state.view === 'code' ? '#code-preview-host' : '#preview-host');
 
-/**
- * A file's import specifiers: a `.zb`'s `<script>` blocks, or a whole `.js` module. Comments and
- * strings aren't imports (src/core/imports.js). A JSX component's imports are its own business.
- */
-const importsOf = (key, text) => (isJsx(key) ? [] : /\.zb$/.test(key) ? zbImports(text) : importSpecifiers(text)).map((found) => found.spec);
-/** A component the specifier names (`./x.zb`, `pkg/x.zb.tsx`). */
-const isComponentSpec = (spec) => /\.zb(?:\.[jt]sx)?$/.test(spec);
-/** A relative script module (`./words.js`, `../lib/x.mjs`). */
-const isScriptSpec = (spec) => /^\.{1,2}\//.test(spec) && /\.m?js$/.test(spec);
-
-/** The `.js` and `.mjs` files the components import, followed transitively, by key. */
-async function scriptsFor(files) {
-  const extras = {};
-  const visit = async (from, text) => {
-    for (const spec of importsOf(from, text).filter(isScriptSpec)) {
-      const key = resolveKey(from, spec);
-      if (key in extras || ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files)) continue;
-      // A package's own script is beside it in node_modules; the folder's file of the same path
-      // is another file.
-      // Read from the store each time, not the workspace's held copy: the Builder never edits a
-      // script, so another editor's change to it must show in the next preview.
-      const text = isPackageKey(key) ? await packageScript(key) : await state.workspace.store.read(key).catch(() => null);
-      if (text === null) continue; // compilePreview reports it as a missing import
-      extras[key] = text;
-      await visit(key, text);
-    }
-  };
-  for (const [key, text] of Object.entries(files)) await visit(key, text);
-  return extras;
-}
-
 /** A byte-order mark (U+FEFF), which the compiler doesn't accept at the start of a file. */
 const BOM = String.fromCharCode(0xfeff);
 
@@ -90,75 +60,15 @@ const BOM = String.fromCharCode(0xfeff);
 const isPackageKey = (key) => !key.startsWith('/');
 
 /**
- * A package's file, read for the preview only (never listed, edited or synced): from the opened
- * folder's own `node_modules` first, as the project would build it; for Zubra UI, from the
- * Builder's own copy when the folder has none installed. `null` if neither has it.
+ * Component `key` and every component it imports, as the person sees them (src/core/sources.js:
+ * drafts, the folder's node_modules, the Builder's Zubra UI, files added since). What it noticed
+ * on the way (a package taken from the Builder's copy) goes to the status line.
  */
-async function packageFile(key) {
-  state.packages ??= new Map();
-  const id = `${state.mode}:${key}`;
-  if (state.packages.has(id)) return state.packages.get(id);
-  let text = null;
-  if (state.mode === 'folder') {
-    try { text = await state.workspace.store.read(`/node_modules/${key}`); } catch { /* not installed there */ }
-  }
-  const library = /^zubra-ui\/(components\/[^/]+\.zb)$/.exec(key);
-  if (text === null && library) {
-    text = librarySources[`/${library[1]}`] ?? null;
-    if (text !== null && state.mode === 'folder') status(`${key} isn't in this folder's node_modules: the preview uses the Builder's Zubra UI (${libraryCommit}).`);
-  }
-  state.packages.set(id, text);
-  return text;
-}
-
-/** A script beside a package's component (`mypkg/helper.js`): from the folder's node_modules only. */
-async function packageScript(key) {
-  if (state.mode !== 'folder') return null;
-  try { return await state.workspace.store.read(`/node_modules/${key}`); } catch { return null; }
-}
-
-/** Whether `key`, a component file not in the list, has been added to the folder; if so, list it. */
-async function added(key) {
-  if (state.mode !== 'folder' || !COMPONENT_FILE.test(key)) return false;
-  try {
-    await state.workspace.store.read(key);
-  } catch {
-    return false;
-  }
-  state.keys = [...new Set([...state.keys, key])].sort();
-  app.files = treeOf(state.keys);
-  return true;
-}
-
-/** The entry and every component it imports, by key: the workspace's files, and packages' components. */
-async function closure(entry) {
-  const files = {};
-  const known = new Set(state.keys);
-  const visit = async (key) => {
-    if (key in files) return;
-    if (isPackageKey(key)) {
-      const text = await packageFile(key);
-      if (text === null) return; // compilePreview reports the import
-      files[key] = text;
-    } else {
-      // An import of a file the Builder hasn't listed: one added since the folder was opened, if
-      // it is there now (it joins the list and the tree).
-      if (!known.has(key) && !(await added(key))) return;
-      try {
-        files[key] = await readText(key);
-      } catch (error) {
-        // An import that can't be read (not UTF-8): compilePreview reports the import. The entry
-        // itself, or a file that is gone, goes to the caller.
-        if (key === entry || error?.name === 'NotFoundError') throw error;
-        return;
-      }
-    }
-    for (const spec of importsOf(key, files[key]).filter(isComponentSpec)) await visit(spec.startsWith('.') ? resolveKey(key, spec) : spec);
-  };
-  await visit(entry);
+async function closure(key) {
+  const files = await state.sources.closure(key);
+  for (const note of state.sources.takeNotes()) status(note);
   return files;
 }
-
 function manifestOf(key, files) {
   if (!(key in files)) return null;
   const id = JSON.stringify([key, files[key]]);
@@ -229,7 +139,7 @@ async function render() {
   }
   syncButtons();
   const files = await closure(entry);
-  const extras = await scriptsFor(files);
+  const extras = await state.sources.scripts(files);
   if (overtaken()) return;
   const compiled = compilePreview(state.compiler, files, entry, extras);
   app.problems = compiled.ok ? '' : compiled.diagnostics.map((d) => `${d.file ?? ''}:${d.line}:${d.column} ${d.code} ${d.message}`).join('\n');
@@ -327,7 +237,7 @@ addEventListener('message', async (event) => {
 
 function highlight() {
   if (!state.preview?.ready || !state.selection) return;
-  const doc = scan(state.workspace.files.get(state.entry));
+  const doc = scan(state.workspace.held(state.entry));
   const element = elementAtPath(doc, state.selection.path);
   post({ zb: 'highlight', at: element ? `0:${element.start}` : null });
 }
@@ -599,9 +509,14 @@ const redo = () => history('redo');
 async function openLibrary(name) {
   const key = `/components/${name}.zb`;
   if (!(key in librarySources)) throw new Error(`no Zubra UI component ${name}`);
-  state.library ??= new Workspace({ compiler: state.compiler, store: memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` }), verify: verifyEdit });
+  if (!state.library) {
+    const store = memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` });
+    state.library = new Workspace({ compiler: state.compiler, store, verify: verifyEdit });
+    state.librarySources = createSources({ workspace: state.library, store, keys: Object.keys(librarySources), folder: false, library: { sources: librarySources, commit: libraryCommit } });
+  }
   if (state.workspace !== state.library) {
     state.workspace = state.library;
+    state.sources = state.librarySources;
     state.keys = await state.workspace.keys();
     state.mode = 'library';
     app.files = [];
@@ -613,27 +528,21 @@ async function openLibrary(name) {
 }
 
 /** Before an edit is written: it may add no compile error (src/app/commit.js `verifier`). */
-const verifyEdit = (key, before, after) => verifier(state.compiler, closure, importersOf)(key, before, after);
-
-/** The workspace's component files that use `key`, directly or through others. */
-async function importersOf(key) {
-  const keys = state.mode === 'library' ? Object.keys(librarySources) : state.keys;
-  const texts = {};
-  for (const k of keys) {
-    if (!/\.zb$/.test(k)) continue;
-    try { texts[k] = await state.workspace.read(k); } catch { /* unreadable: not checked */ }
-  }
-  return importersIn(texts, key, resolveKey);
-}
+const verifyEdit = (key, before, after) => verifier(state.compiler, closure, (k) => state.sources.importers(k))(key, before, after);
 
 /** Whether the in-memory Zubra UI copy holds an edit (one not undone). */
-const libraryChanged = () => Boolean(state.library) && [...state.library.files].some(([key, text]) => text !== librarySources[key]);
+const libraryChanged = () => Boolean(state.library) && Object.keys(librarySources).some((key) => state.library.held(key) !== undefined && state.library.held(key) !== librarySources[key]);
 
 /** Open a folder: any FileSystemDirectoryHandle (from showDirectoryPicker, or the tests'). */
 async function openDirectory(handle) {
-  state.workspace = new Workspace({ compiler: state.compiler, store: directoryStore(handle), verify: verifyEdit });
-  state.packages = new Map(); // packages are read from each folder's own node_modules
+  const store = directoryStore(handle);
+  state.workspace = new Workspace({ compiler: state.compiler, store, verify: verifyEdit });
   state.keys = await state.workspace.keys();
+  // The folder's files as the person sees them; packages from its own node_modules.
+  state.sources = createSources({
+    workspace: state.workspace, store, keys: state.keys, folder: true, library: { sources: librarySources, commit: libraryCommit },
+    onAdded: () => { state.keys = state.sources.keys(); app.files = treeOf(state.keys); },
+  });
   state.mode = 'folder';
   app.heading = handle.name;
   app.opened = true;
@@ -655,7 +564,7 @@ async function firstFile(keys) {
     let text;
     try { text = await state.workspace.read(key); } catch { continue; } // opening it says why
     readable.push(key);
-    for (const spec of importsOf(key, text).filter(isComponentSpec)) if (spec.startsWith('.')) imported.add(resolveKey(key, spec));
+    for (const { spec } of zbImports(text)) if (spec.startsWith('.') && /\.zb(?:\.[jt]sx)?$/.test(spec)) imported.add(resolveKey(key, spec));
   }
   return readable.find((key) => !imported.has(key)) ?? readable[0] ?? keys[0];
 }
@@ -730,6 +639,7 @@ async function selectHost() {
 async function rescan() {
   if (state.mode !== 'folder') return;
   state.keys = await state.workspace.keys();
+  state.sources.relist(state.keys);
   app.files = treeOf(state.keys);
   if (state.entry && !state.keys.includes(state.entry)) {
     status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
@@ -816,17 +726,11 @@ async function setView(view) {
 
 // ---- The Workbench: write the code, see it run, see what it becomes ---------------------------
 
-state.drafts = new Map(); // key → text typed in the editor and not saved yet
 state.codeTab = 'explain';
 let editor = null;
 let viewer = null;
 let codeTimer = null;
 let codeOutputs = [];
-
-/** A file's text as the person sees it: what they typed and haven't saved, else the file. */
-async function readText(key) {
-  return state.drafts.has(key) ? state.drafts.get(key) : state.workspace.read(key);
-}
 
 const codeView = () => app.querySelector('builder-code');
 
@@ -845,17 +749,15 @@ async function showCode() {
     Object.assign(view, { file: '', dirty: false, notes: [], tabs: [], problems: [], about: 'Open a file to edit its code.' });
     return;
   }
-  editor.set(await readText(state.entry));
+  editor.set(await state.sources.text(state.entry));
   await renderCode();
 }
 
 /** The person typed: keep it as a draft, and show what it makes a moment after they stop. */
 function codeChanged(text) {
   if (!state.entry) return;
-  const saved = state.workspace.files.get(state.entry);
-  if (text === saved) state.drafts.delete(state.entry);
-  else state.drafts.set(state.entry, text);
-  codeView().dirty = state.drafts.has(state.entry);
+  state.sources.draft(state.entry, text);
+  codeView().dirty = state.sources.drafts().includes(state.entry);
   clearTimeout(codeTimer);
   codeTimer = setTimeout(async () => {
     await renderCode();
@@ -886,7 +788,7 @@ async function renderCode() {
     ...codeOutputs.map((o) => ({ id: o.id, label: o.label, failed: !o.ok && !o.note })),
   ];
   if (!tabs.some((t) => t.id === state.codeTab)) state.codeTab = 'explain';
-  Object.assign(view, { file: key, dirty: state.drafts.has(key), notes: explain(text, { interface: info }), tabs, tab: state.codeTab, problems });
+  Object.assign(view, { file: key, dirty: state.sources.drafts().includes(key), notes: explain(text, { interface: info }), tabs, tab: state.codeTab, problems });
   showTab();
 }
 
@@ -908,11 +810,11 @@ function showTab() {
 /** Save the open file's draft: one undo step. Returns whether something was written. */
 async function saveCode() {
   const key = state.entry;
-  if (!key || !state.drafts.has(key)) return false;
-  const text = state.drafts.get(key);
+  if (!key || !state.sources.drafts().includes(key)) return false;
+  const text = await state.sources.text(key);
   try {
     const result = await state.workspace.replace(key, text, 'code');
-    state.drafts.delete(key);
+    state.sources.draft(key, null);
     state.mapStale = true;
     syncButtons();
     if (codeView()) codeView().dirty = false;
@@ -927,13 +829,13 @@ async function saveCode() {
 
 /** Save every draft (before leaving the code, or opening another file). */
 async function saveDrafts(note) {
-  if (!state.drafts.size) return;
-  const keys = [...state.drafts.keys()];
+  const keys = state.sources?.drafts() ?? [];
+  if (!keys.length) return;
   for (const key of keys) {
-    const text = state.drafts.get(key);
+    const text = await state.sources.text(key);
     try {
       await state.workspace.replace(key, text, 'code');
-      state.drafts.delete(key);
+      state.sources.draft(key, null);
     } catch (error) {
       status(`${key} wasn't saved: ${error.message}`, 'danger');
       return;
@@ -968,6 +870,7 @@ async function createFile({ kind, name, address, props, folder } = {}) {
     return;
   }
   state.keys = [...new Set([...state.keys, key])].sort();
+  state.sources.relist(state.keys);
   if (state.mode === 'folder') app.files = treeOf(state.keys);
   state.mapStale = true;
   status(`Made ${key}. It's yours: edit it here.`, 'success');

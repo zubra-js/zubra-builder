@@ -47,6 +47,11 @@ export class Workspace extends EventTarget {
     return this.files.get(key);
   }
 
+  /** The text the workspace holds for a file (read, then kept in step with every change), or undefined. */
+  held(key) {
+    return this.files.get(key);
+  }
+
   /** A file's scanned document, from the text the workspace holds. */
   async doc(key) {
     return scan(await this.read(key));
