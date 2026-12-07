@@ -1416,7 +1416,7 @@ async function runAction(id, confirm = false) {
     await saveDrafts('Saved what you typed before running the app.');
     const { status: code, body } = await run.client.run(id, fingerprint, confirm);
     if (code === 409 && body?.confirm) {
-      run.confirming = { id: body.action, label: run.actions.find((a) => a.id === body.action)?.label ?? body.action, command: body.command, script: body.script ?? '', npmrc: Boolean(body.npmrc) };
+      run.confirming = { id: body.action, label: run.actions.find((a) => a.id === body.action)?.label ?? body.action, command: body.command, script: body.script ?? '', npmrc: Boolean(body.npmrc), before: Array.isArray(body.before) ? body.before.map((step, i) => ({ id: i, command: String(step.command ?? ''), script: String(step.script ?? '') })) : [], testFile: typeof body.testFile === 'string' ? body.testFile : '' };
     } else if (code !== 200) {
       run.error = body?.error ?? `The helper refused (${code}).`;
     } else {

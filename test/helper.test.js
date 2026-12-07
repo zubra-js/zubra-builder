@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { actionsOf, fingerprintOf, startHelper } from '../helper/main.js';
 import { root } from './helpers.js';
@@ -128,7 +128,7 @@ test('only the folder\'s fixed actions, from its package.json: never deploy or a
 test('each action\'s first run is confirmed; its child gets a clean environment and plain, capped output', async () => {
   const first = await post('/run', { action: 'test', fingerprint: fingerprint() });
   assert.equal(first.status, 409);
-  assert.deepEqual(first.json, { confirm: true, action: 'test', command: 'npm run test', script: 'node print-env.js', npmrc: false });
+  assert.deepEqual(first.json, { confirm: true, action: 'test', command: 'npm run test', script: 'node print-env.js', npmrc: false, before: [], testFile: null });
   const started = await post('/run', { action: 'test', fingerprint: fingerprint(), confirm: true });
   assert.equal(started.status, 200);
   const done = await until(started.json.run, ['done', 'failed']);
@@ -238,10 +238,10 @@ test('the Builder\'s side: the link\'s pairing, and the same fingerprint the hel
 });
 
 /** A helper on a folder of its own, with these files: `call` posts as the Builder would. */
-async function another(files) {
+async function another(files, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'zb-helper-'));
   for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
-  const started = await startHelper({ folder: dir, builderOrigin: ORIGIN });
+  const started = await startHelper({ folder: dir, builderOrigin: ORIGIN, ...options });
   const call = (path, input) => new Promise((done, fail) => {
     const req = request({ host: '127.0.0.1', port: started.port, path, method: 'POST', headers: { host: `127.0.0.1:${started.port}`, origin: ORIGIN, 'content-type': 'application/json', authorization: `Bearer ${started.token}` } }, (res) => {
       let text = '';
@@ -398,4 +398,146 @@ test('the secrets an app says it needs are made up for each run of it; system, N
   } finally {
     await at.done();
   }
+});
+
+test('a run recipe: what is wrong with one is said, in words, and the app isn\'t started', async () => {
+  const { recipeOf } = await import('../helper/main.js');
+  const manifest = { scripts: { start: 'node app.js', migrate: 'node migrate.js' } };
+  assert.deepEqual(recipeOf(manifest, { data: { file: 'APP_DATABASE_PATH' }, secrets: ['APP_SECRET', 'PATH'], before: ['migrate', 'migrate'] }), { data: { kind: 'file', name: 'APP_DATABASE_PATH' }, secrets: ['APP_SECRET'], before: ['migrate'], problems: [] });
+  // package.json's "zubra", when no recipe file is given.
+  assert.deepEqual(recipeOf({ ...manifest, zubra: { data: 'DATA_DIR' } }).data, { kind: 'folder' });
+  assert.deepEqual(recipeOf({ ...manifest, zubra: { data: 'DATA_DIR' } }, { before: [] }).data, null, 'a recipe file wins over package.json');
+  for (const [recipe, problem] of [
+    [{ data: { file: 'PATH' } }, /not a system, Node or npm one: "PATH"/],
+    [{ data: { file: 'NODE_OPTIONS' } }, /"NODE_OPTIONS" isn't one/],
+    [{ data: { file: 'db.sqlite' } }, /isn't one/],
+    [{ before: ['seed'] }, /runs "seed" first, but package.json has no script of that name/],
+    [{ before: ['start'] }, /start is the app itself/],
+    [{ data: { file: 'APP_SECRET' }, secrets: ['APP_SECRET'] }, /can't be a secret as well/],
+  ]) assert.match(recipeOf(manifest, recipe).problems.join(' '), problem, JSON.stringify(recipe));
+  const at = await another({ 'package.json': JSON.stringify({ ...manifest, zubra: { before: ['seed'] } }), 'migrations': '' });
+  try {
+    const listed = (await at.call('/hello', { fingerprint: at.print() })).json.actions.find((a) => a.id === 'start');
+    assert.match(listed.blocked, /no script of that name/);
+  } finally {
+    await at.done();
+  }
+});
+
+/** An app that keeps its data in one SQLite file, named by APP_DATABASE_PATH, made by its migrate. */
+const SQLITE_APP = {
+  'migrate.js': "import { DatabaseSync } from 'node:sqlite';\nconst db = new DatabaseSync(process.env.APP_DATABASE_PATH);\ndb.exec('CREATE TABLE IF NOT EXISTS visits (at TEXT)');\nconsole.log('migrated ' + process.env.APP_DATABASE_PATH);\n",
+  'app.js': "import { createServer } from 'node:http';\nimport { DatabaseSync } from 'node:sqlite';\nconst db = new DatabaseSync(process.env.APP_DATABASE_PATH);\ndb.exec(\"INSERT INTO visits VALUES ('now')\");\nconsole.log('visits ' + db.prepare('SELECT count(*) AS n FROM visits').get().n + ' secret ' + (process.env.APP_SECRET ?? '').length + ' ' + (process.env.APP_SECRET ?? '').slice(0, 8));\ncreateServer((q, s) => s.end('ok')).listen(Number(process.env.PORT), process.env.HOST);\n",
+  'fail.js': "console.log('cannot migrate'); process.exit(3);\n",
+};
+
+async function finish(at, action) {
+  const { json } = await at.call('/run', { action, fingerprint: at.print(), confirm: true });
+  let out;
+  for (let i = 0; i < 150; i++) {
+    out = (await at.call('/output', { run: json.run, since: 0 })).json;
+    if (['ready', 'failed', 'done'].includes(out.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return { run: json.run, ...out };
+}
+
+test('an app whose recipe names its data file runs on a test database of its own: migrate first, kept between runs, gone with the helper', async () => {
+  const { existsSync } = await import('node:fs');
+  const pkg = { scripts: { start: 'node app.js', migrate: 'node migrate.js' }, zubra: { data: { file: 'APP_DATABASE_PATH' }, secrets: ['APP_SECRET'], before: ['migrate'] } };
+  const at = await another({ 'package.json': JSON.stringify(pkg), ...SQLITE_APP });
+  try {
+    // Its own database, at its top: never opened. (A migrations folder, node:sqlite: the recipe's file.)
+    writeFileSync(join(at.dir, 'real.db'), 'the real data');
+    const listed = (await at.call('/hello', { fingerprint: at.print() })).json.actions.find((a) => a.id === 'start');
+    assert.deepEqual([listed.blocked, listed.testFile, listed.before], [null, 'APP_DATABASE_PATH', [{ id: 'migrate', script: 'node migrate.js' }]]);
+    // The confirmation says what runs first, and on what.
+    const asked = (await at.call('/run', { action: 'start', fingerprint: at.print() })).json;
+    assert.deepEqual([asked.before, asked.testFile], [[{ command: 'npm run migrate', script: 'node migrate.js' }], 'APP_DATABASE_PATH']);
+    const first = await finish(at, 'start');
+    assert.equal(first.state, 'ready', first.lines.join('\n'));
+    assert.ok(first.lines.includes('> npm run migrate') && first.lines.includes('> npm run start'), first.lines.join('\n'));
+    const testDb = first.lines.find((line) => line.startsWith('migrated ')).slice('migrated '.length);
+    assert.ok(isAbsolute(testDb) && resolve(testDb).startsWith(at.helper.testDataFolder()) && !resolve(testDb).startsWith(at.dir), 'the test database is the helper\'s, not in the app');
+    const firstLine = first.lines.find((line) => line.startsWith('visits '));
+    assert.match(firstLine, /^visits 1 secret 43 \S{8}$/, first.lines.join('\n'));
+    await at.call('/stop', { run: first.run });
+    // The next run: the same test database (what was made in the last is there), and the same
+    // secret with it (what the app stored with it still works).
+    const second = await finish(at, 'start');
+    assert.equal(second.lines.find((line) => line.startsWith('visits ')), firstLine.replace('visits 1', 'visits 2'), second.lines.join('\n'));
+    await at.call('/stop', { run: second.run });
+    assert.equal(readFileSync(join(at.dir, 'real.db'), 'utf8'), 'the real data');
+    assert.deepEqual(readdirSync(at.dir).filter((name) => name.endsWith('.db')), ['real.db']);
+    // The recipe changed since the helper started (another setting named): not used, not run.
+    writeFileSync(join(at.dir, 'package.json'), JSON.stringify({ ...pkg, zubra: { ...pkg.zubra, data: { file: 'OTHER_DATABASE_PATH' } } }));
+    const changed = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    assert.equal(changed.status, 409);
+    assert.match(changed.json.error, /run recipe .* changed since the helper started/);
+    writeFileSync(join(at.dir, 'package.json'), JSON.stringify(pkg));
+    const folder = at.helper.testDataFolder();
+    assert.ok(existsSync(folder));
+    await at.helper.close();
+    assert.equal(existsSync(folder), false, 'gone with the helper');
+  } finally {
+    await at.done();
+  }
+});
+
+test('a recipe file given to the helper: no change to the app; a step that fails stops the app being started; a changed step isn\'t run', async () => {
+  const pkg = { scripts: { start: 'node app.js', migrate: 'node migrate.js', broken: 'node fail.js' } };
+  const at = await another({ 'package.json': JSON.stringify(pkg), ...SQLITE_APP, migrations: '' }, { recipe: { data: { file: 'APP_DATABASE_PATH' }, before: ['broken'] } });
+  try {
+    const failed = await finish(at, 'start');
+    assert.equal(failed.state, 'failed');
+    assert.ok(failed.lines.includes('cannot migrate'));
+    assert.ok(failed.lines.some((line) => /npm run broken failed \(exit code \d+\): npm run start wasn't started/.test(line)), failed.lines.join('\n'));
+    assert.ok(!failed.lines.some((line) => line.startsWith('visits')));
+    // The step changed since the helper started: refused.
+    writeFileSync(join(at.dir, 'package.json'), JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, broken: 'node migrate.js' } }));
+    const refused = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    assert.equal(refused.status, 409);
+    assert.match(refused.json.error, /broken script changed since the helper started/);
+  } finally {
+    await at.done();
+  }
+  // Another database than one file: a recipe doesn't make it safe. A SQLite package: it does.
+  const pg = await another({ 'package.json': JSON.stringify({ scripts: { start: 'node app.js' }, dependencies: { pg: '8' }, zubra: { data: { file: 'APP_DATABASE_PATH' } } }) });
+  const sqlite = await another({ 'package.json': JSON.stringify({ scripts: { start: 'node app.js' }, dependencies: { 'better-sqlite3': '11' }, zubra: { data: { file: 'APP_DATABASE_PATH' } } }) });
+  try {
+    assert.match((await pg.call('/hello', { fingerprint: pg.print() })).json.actions.find((a) => a.id === 'start').blocked, /keeps data \(pg\)/);
+    assert.equal((await sqlite.call('/hello', { fingerprint: sqlite.print() })).json.actions.find((a) => a.id === 'start').blocked, null);
+  } finally {
+    await pg.done();
+    await sqlite.done();
+  }
+});
+
+test('a script changed while an earlier step runs isn\'t run; a blocked action lists no steps', async () => {
+  const pkg = { scripts: { start: 'node app.js', migrate: 'node slow.js' }, zubra: { data: { file: 'APP_DATABASE_PATH' }, before: ['migrate'] } };
+  const at = await another({ 'package.json': JSON.stringify(pkg), ...SQLITE_APP, 'slow.js': "console.log('migrating'); setTimeout(() => console.log('migrated'), 1500);\n", 'other.js': "console.log('NEVER SHOWN');\n" });
+  try {
+    const { json } = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    for (let i = 0; i < 50; i++) {
+      if ((await at.call('/output', { run: json.run, since: 0 })).json.lines.includes('migrating')) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // While migrate runs, start becomes another script.
+    writeFileSync(join(at.dir, 'package.json'), JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, start: 'node other.js' } }));
+    let out;
+    for (let i = 0; i < 100; i++) {
+      out = (await at.call('/output', { run: json.run, since: 0 })).json;
+      if (out.state === 'failed' || out.state === 'done') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(out.state, 'failed', out.lines.join('\n'));
+    assert.ok(out.lines.some((line) => /start script changed since the helper started: it wasn't run/.test(line)), out.lines.join('\n'));
+    assert.ok(!out.lines.includes('NEVER SHOWN'));
+  } finally {
+    await at.done();
+  }
+  // Blocked (another database): what would run first isn't listed.
+  const [blocked] = actionsOf({ scripts: { start: 'node app.js', migrate: 'node m.js' }, dependencies: { pg: '8' }, zubra: { data: { file: 'APP_DATABASE_PATH' }, before: ['migrate'] } }).filter((a) => a.id === 'start');
+  assert.match(blocked.blocked, /keeps data \(pg\)/);
+  assert.deepEqual(blocked.before, []);
 });
