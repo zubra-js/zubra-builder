@@ -1,0 +1,99 @@
+<!--
+  Run (plan/decisions/0006-local-helper.md): the open folder's app, run on this computer by the
+  Builder's local helper. How to start the helper, the link it printed, what it can run, a
+  confirmation the first time each action runs, the output, and the app's address once it answers.
+  It shows what the controller (src/app/main.js) gives it and reports what the person does; the
+  controller talks to the helper (src/app/helper.js). The app opens in its own window, never here.
+  @fires helperlink - "Connect" was pressed; `detail` is the link (or fragment) that was pasted.
+  @fires runaction - An action's button was pressed; `detail` is its id.
+  @fires confirmrun - "Run it" was pressed in the confirmation; `detail` is the action's id.
+  @fires cancelrun - "Not now" was pressed in the confirmation.
+  @fires stoprun - "Stop" was pressed; `detail` is the run's id.
+  @fires openapp - "Open the app" was pressed; `detail` is its address.
+-->
+<script>
+  import { emit } from '@zubra/runtime'
+  import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/text-field.zb'
+
+  let link = ''
+</script>
+<style>
+  :host { display: grid; grid-template-columns: minmax(20rem, 30rem) minmax(0, 1fr); block-size: 100%; min-block-size: 0; }
+  .rn-side { overflow: auto; padding: 1rem 1.25rem; display: grid; gap: 1rem; align-content: start; border-inline-end: 1px solid var(--border); }
+  .rn-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-block-size: 0; }
+  h2 { margin: 0; font-size: 1.15rem; }
+  h3 { margin: 0; font-size: 1rem; }
+  p { margin: 0; font-size: 0.9rem; }
+  .rn-sub { color: var(--muted-foreground); }
+  code, .rn-command { font-family: ui-monospace, monospace; font-size: 0.82rem; }
+  .rn-command { display: block; padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--muted); overflow-wrap: anywhere; }
+  .rn-actions { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  .rn-action { display: grid; gap: 0.25rem; padding: 0.55rem 0.7rem; border: 1px solid var(--border); border-radius: var(--radius); }
+  .rn-action-head { display: flex; gap: 0.5rem; align-items: center; justify-content: space-between; }
+  .rn-confirm { display: grid; gap: 0.5rem; padding: 0.7rem; border: 1px solid var(--primary); border-radius: var(--radius); }
+  .rn-buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .rn-error { padding: 0.55rem 0.7rem; border: 1px solid var(--destructive); border-radius: var(--radius); color: var(--destructive); }
+  .rn-head { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; padding: 0.6rem 1rem; border-block-end: 1px solid var(--border); }
+  .rn-state { font-size: 0.85rem; color: var(--muted-foreground); }
+  .rn-log { margin: 0; padding: 0.75rem 1rem; overflow: auto; font: 0.8rem/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<builder-run state="off" folder="" helper-folder="" actions={[]} confirming={null} run="" run-action="" run-state="" url="" log="" error="">
+  <section class="rn-side" aria-label="Run the app">
+    <div>
+      <h2>Run {folder || 'the app'} on this computer</h2>
+      <p class="rn-sub">The Builder's helper runs this folder's own scripts for you: installing its packages, and running it. It only listens to this Builder, on this computer.</p>
+    </div>
+    <p zb-if={error} id="run-error" class="rn-error">{error}</p>
+    <zb-switch value={state}>
+      <zb-case is="off">
+        <div>
+          <h3>1. Start the helper</h3>
+          <p class="rn-sub">In a terminal, in the Builder's folder (where you ran npm run dev), with the path of {folder || 'this folder'}:</p>
+        </div>
+        <code id="run-command" class="rn-command">npm run helper -- "path/to/{folder || 'your-app'}"</code>
+        <p class="rn-sub">It prints a link. Opening the link connects the Builder; so does pasting it here.</p>
+        <text-field id="run-link" label="2. The link it printed" description="Like http://localhost:5173/#helper=…" value={link} oninput={(event) => (link = event.target.value)}></text-field>
+        <div><action-button id="run-connect" variant="primary" size="sm" onclick={() => emit('helperlink', link)}>Connect</action-button></div>
+      </zb-case>
+      <zb-case is="other">
+        <p id="run-other" class="rn-error">The helper was started on {helperFolder}, not on the folder open here ({folder}). Open that folder, or start the helper on this one.</p>
+      </zb-case>
+      <zb-case is="on">
+        <p class="rn-sub">Connected to the helper for <strong>{helperFolder}</strong>.</p>
+        <div zb-if={confirming} id="run-confirm" class="rn-confirm" role="group" aria-label="Run it?">
+          <h3>Run “{confirming.label}”?</h3>
+          <p>This runs <code>{confirming.command}</code>{confirming.script ? ', which is ' : ''}<code zb-if={confirming.script}>{confirming.script}</code>, in {helperFolder}: the folder's own code, on this computer. It is asked once per action.</p>
+          <p zb-if={confirming.npmrc} class="rn-sub">npm also uses this folder's own settings, in its .npmrc file.</p>
+          <div class="rn-buttons">
+            <action-button id="run-yes" variant="primary" size="sm" onclick={() => emit('confirmrun', confirming.id)}>Run it</action-button>
+            <action-button id="run-no" variant="outline" size="sm" onclick={() => emit('cancelrun')}>Not now</action-button>
+          </div>
+        </div>
+        <ul id="run-actions" class="rn-actions">
+          <zb-each items={actions} as="action" key={action.id}>
+            <li class="rn-action" data-action={action.id}>
+              <div class="rn-action-head">
+                <strong>{action.label}</strong>
+                <action-button variant={action.serves ? 'primary' : 'outline'} size="sm" disabled={Boolean(action.blocked) || action.running} onclick={() => emit('runaction', action.id)}>{action.running ? 'Running' : 'Run'}</action-button>
+              </div>
+              <code>{action.command}</code>
+              <p zb-if={action.blocked} class="rn-sub">{action.blocked}</p>
+            </li>
+          </zb-each>
+        </ul>
+        <p zb-if={actions.length === 0} class="rn-sub">This folder has no package.json, so there is nothing to run. Make an app in it first (New app…).</p>
+      </zb-case>
+    </zb-switch>
+  </section>
+  <section class="rn-main" aria-label="What it says">
+    <div class="rn-head">
+      <strong id="run-title">{runAction ? runAction : 'Nothing running'}</strong>
+      <span zb-if={runState} id="run-state" class="rn-state" data-state={runState}>{runState === 'ready' ? 'running, and answering' : runState}</span>
+      <code zb-if={url} id="run-url">{url}</code>
+      <action-button zb-if={url} id="run-open" variant="primary" size="sm" onclick={() => emit('openapp', url)}>Open the app</action-button>
+      <action-button zb-if={run && (runState === 'running' || runState === 'ready')} id="run-stop" variant="outline" size="sm" onclick={() => emit('stoprun', run)}>Stop</action-button>
+    </div>
+    <pre id="run-log" class="rn-log" aria-live="off">{log || 'Its output shows here.'}</pre>
+  </section>
+</builder-run>

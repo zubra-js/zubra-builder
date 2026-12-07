@@ -74,6 +74,9 @@ test('the frame links to each page it can (not one whose address has a :param); 
   assert.match(server, /import \{ createActions \} from '@zubra\/actions'/);
   assert.ok(server.indexOf('await actions.handle') < server.indexOf('zubra.handle(req'));
   assert.match(server, /createRouter\(\{ zubra, components, actions, head: actions\.script\(\) \}\)/);
+  // This computer only, unless HOST says otherwise.
+  assert.match(server, /const host = process\.env\.HOST \?\? '127\.0\.0\.1'/);
+  assert.match(server, /server\.listen\(port, host, /);
   assert.match(server, /^\/\/ Corner Bakery's server/);
   const pkg = JSON.parse(files['/package.json']);
   assert.equal(pkg.type, 'module');

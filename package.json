@@ -14,7 +14,8 @@
     "dev": "vite",
     "test": "node --test test/*.test.js",
     "test:corpus": "node --test test/corpus.test.js",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "helper": "node helper/main.js"
   },
   "engines": {
     "node": ">=22"

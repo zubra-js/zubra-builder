@@ -15,6 +15,18 @@ Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files
 
 **New app…** (or opening an empty folder) starts a whole app: say what it's called and which pages it has, see every file it will write and what each is for, then **Make the app**. It writes a frame around every page with a link to each, the pages, an error page, a Node server with Zubra's router, `package.json` and a README, as one undo step. To run it: `npm install`, then `npm run dev`, in that folder. ([ADR 0005](plan/decisions/0005-guided-start.md))
 
+**Run** runs the open folder's app on this computer, through the Builder's local helper ([ADR 0006](plan/decisions/0006-local-helper.md)). In a terminal, in the Builder's folder:
+
+```sh
+npm run helper -- "path/to/your-app"
+```
+
+It prints a link: open it, or paste it into **Run**. **Run** then offers the folder's own actions: install its packages, run it while you work, its tests. Each one asks the first time. When the app answers, **Open the app** opens it in its own window, and the Map's **See it running** opens a page there.
+
+- The helper only listens to this Builder, on this computer.
+- It runs only those fixed actions, never a command from the browser, and never a package's install script.
+- It stops everything when you press Ctrl+C, close its terminal, or close the Builder for two minutes.
+
 Three views, at the top:
 
 - **Map:** how the opened app is made, read from its files. Its pages grouped by the frame (layout) they open in, each with its address in plain words, who can see it, and the part of the app it belongs to. **Design this page** opens it. Nothing in the app is run or changed. ([ADR 0003](plan/decisions/0003-system-mode.md))

@@ -186,7 +186,9 @@ const server = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.PORT ?? 3000);
-server.listen(port, () => console.log(\`${title}: http://localhost:\${port}\`));
+// This computer only. To serve other machines (a server you deploy to), set HOST=0.0.0.0.
+const host = process.env.HOST ?? '127.0.0.1';
+server.listen(port, host, () => console.log(\`${title}: http://localhost:\${port}\`));
 `;
 }
 

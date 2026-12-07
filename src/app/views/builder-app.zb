@@ -15,7 +15,7 @@
   @fires saveas - Save as… was pressed.
   @fires variantschange - "Show variants" was switched; `detail` is whether it is on.
   @fires framechange - "Show in its frame" was switched (a page only); `detail` is whether it is on.
-  @fires viewchange - Map, Design or Code was picked; `detail` is `'map'`, `'design'` or `'code'`.
+  @fires viewchange - Map, Design, Code or Run was picked; `detail` is `'map'`, `'design'`, `'code'` or `'run'` (Run: a folder only).
   The start of a new app (`view` is `'start'`) is its own view, builder-start.zb; it fires its own events.
 -->
 <script>
@@ -30,6 +30,7 @@
   import './builder-map.zb'
   import './builder-code.zb'
   import './builder-start.zb'
+  import './builder-run.zb'
 
   // A click, or Enter or Space, on the tree item of the file already open (the tree sends no
   // change for it).
@@ -61,9 +62,10 @@
   .map-pane { min-height: 0; overflow: hidden; }
   .code-pane { min-height: 0; overflow: hidden; }
   .start-pane { min-height: 0; overflow: hidden; }
-  .panes[hidden], .map-pane[hidden], .code-pane[hidden], .start-pane[hidden] { display: none; }
+  .run-pane { min-height: 0; overflow: hidden; }
+  .panes[hidden], .map-pane[hidden], .code-pane[hidden], .start-pane[hidden], .run-pane[hidden] { display: none; }
 </style>
-<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false} framable={false} in-frame={true}>
+<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false} framable={false} in-frame={true} folder={false}>
   <header class="bar">
     <strong class="brand">Zubra Builder</strong>
     <!-- Map: how the opened app is made. Design: the editor. -->
@@ -71,6 +73,7 @@
       <action-button id="view-map" variant={view === 'map' ? 'primary' : 'outline'} size="sm" disabled={!opened} onclick={() => emit('viewchange', 'map')}>Map</action-button>
       <action-button id="view-design" variant={view === 'design' ? 'primary' : 'outline'} size="sm" onclick={() => emit('viewchange', 'design')}>Design</action-button>
       <action-button id="view-code" variant={view === 'code' ? 'primary' : 'outline'} size="sm" disabled={!opened} onclick={() => emit('viewchange', 'code')}>Code</action-button>
+      <action-button id="view-run" variant={view === 'run' ? 'primary' : 'outline'} size="sm" disabled={!folder} onclick={() => emit('viewchange', 'run')}>Run</action-button>
     </div>
     <action-button zb-if={fromMap && view === 'design'} id="back-to-map" variant="ghost" size="sm" onclick={() => emit('viewchange', 'map')}>Back to the map</action-button>
     <span id="title" class="title">{heading}</span>
@@ -92,6 +95,9 @@
   </section>
   <section id="start-pane" class="start-pane" hidden={view !== 'start'} aria-label="Start an app">
     <builder-start id="start"></builder-start>
+  </section>
+  <section id="run-pane" class="run-pane" hidden={view !== 'run'} aria-label="Run">
+    <builder-run id="run"></builder-run>
   </section>
   <section id="code-pane" class="code-pane" hidden={view !== 'code'} aria-label="Code">
     <builder-code id="code"></builder-code>

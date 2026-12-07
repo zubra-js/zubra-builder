@@ -1,0 +1,14 @@
+{
+  "name": "runnable-app",
+  "private": true,
+  "type": "module",
+  "description": "An invented app for the Builder's helper tests: plain Node, no dependencies, never deployed.",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "test": "node print-env.js",
+    "check": "node grandchild.js",
+    "deploy": "node print-env.js",
+    "postinstall": "node print-env.js"
+  }
+}

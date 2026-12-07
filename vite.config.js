@@ -113,7 +113,8 @@ function builderAssets() {
 
 export default defineConfig({
   plugins: [zubra({ dts: false, ssr: false, hydrate: false }), builderAssets()],
-  server: { port: 5173, strictPort: false },
+  // Always 5173 (or not at all): the helper sends its pairing link to this exact address.
+  server: { port: 5173, strictPort: true },
   optimizeDeps: { exclude: ['@zubra/compiler'] },
   assetsInclude: ['**/*.wasm'],
 });

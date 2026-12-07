@@ -25,6 +25,7 @@ import { inspectorRows } from './inspector.js';
 import { usageOf } from './usage.js';
 import { mapViewOf } from './map-view.js';
 import { createEditor, createViewer } from './code-editor.js';
+import { folderFingerprint, helperClient, pairingOf } from './helper.js';
 import { explain, serverFunctions } from '../core/explain.js';
 import { outputsOf } from '../core/outputs.js';
 import { componentFile, fieldsOf, formFile } from '../core/scaffold.js';
@@ -481,6 +482,7 @@ async function openLibrary(name) {
     app.files = [];
   }
   app.heading = `Zubra UI · ${name}`;
+  app.folder = false;
   app.opened = true;
   app.component = name;
   await openFile(key);
@@ -505,6 +507,7 @@ async function openDirectory(handle) {
   });
   state.mode = 'folder';
   app.heading = handle.name;
+  app.folder = true;
   app.opened = true;
   state.folderHandle = handle;
   state.map = null; // another app: its map is read when the Map is opened
@@ -689,6 +692,8 @@ async function buildMap() {
 function renderMap() {
   const view = mapView();
   if (view && state.map) Object.assign(view, mapViewOf(state.map, state.mapSelected));
+  // The app running (through the helper): each page can be seen running, in its own window.
+  if (view) view.live = state.run?.runState === 'ready' && Boolean(state.run.url);
 }
 
 /**
@@ -696,9 +701,9 @@ function renderMap() {
  * Leaving Code saves what was typed (one undo step), so the other views show the file as it is.
  */
 async function setView(view) {
-  if (!['map', 'design', 'code', 'start'].includes(view)) return;
+  if (!['map', 'design', 'code', 'start', 'run'].includes(view)) return;
   if (view !== 'design' && !app.opened) return;
-  if (view === 'start' && state.mode !== 'folder') return;
+  if ((view === 'start' || view === 'run') && state.mode !== 'folder') return;
   if (state.view === 'code' && view !== 'code') await saveDrafts('Saved what you typed before leaving the code.');
   const before = state.view ?? 'design';
   state.view = view;
@@ -707,8 +712,9 @@ async function setView(view) {
   if (view === 'map' && mapReading) await mapReading;
   if (view === 'map' && (!state.map || state.mapFor !== state.workspace || state.mapStale)) await buildMap();
   // The preview moves with the view: it is drawn again in the pane now shown.
-  if ((view === 'code') !== (before === 'code') && view !== 'map') await refresh();
+  if ((view === 'code') !== (before === 'code') && view !== 'map' && view !== 'run') await refresh();
   if (view === 'code') await showCode();
+  if (view === 'run') await helloHelper();
 }
 
 // ---- The Workbench: write the code, see it run, see what it becomes ---------------------------
@@ -1049,6 +1055,155 @@ async function makeApp() {
   status(`Made ${plan.files.length} files: your app is on the Map. One Undo takes them all away. To run it, in a terminal in this folder: npm install, then npm run dev.`, 'success');
 }
 
+// ---- Run: the open folder's app, on this computer, through the local helper (ADR 0006) ---------
+
+const runView = () => app.querySelector('builder-run');
+const PAIRING = 'zubra-builder:helper';
+const RUN_LINES = 1000;
+const ACTIVE = new Set(['running', 'ready']);
+state.run = { client: null, same: null, helperFolder: '', actions: [], confirming: null, id: '', action: '', runState: '', url: '', lines: [], next: 0, error: '' };
+let runPolling = false;
+let runKeepalive = null;
+
+/** The pairing the helper's link carried: from the address (then taken out of it), else this tab's. */
+function readPairing() {
+  const fromLink = pairingOf(location.hash);
+  if (fromLink) {
+    sessionStorage.setItem(PAIRING, `#helper=${fromLink.port}.${fromLink.token}`);
+    // window.history: this module's own history() is undo and redo.
+    window.history.replaceState(null, '', `${location.pathname}${location.search}`);
+    return fromLink;
+  }
+  return pairingOf(sessionStorage.getItem(PAIRING) ?? '');
+}
+
+/** Pair with a helper (a link pasted, or opened), and ask it what it can run here. */
+async function connectHelper(text) {
+  const pairing = pairingOf(text);
+  if (!pairing) {
+    state.run.error = 'That isn\'t a link the helper printed: it looks like http://localhost:5173/#helper=…';
+    return renderRun();
+  }
+  sessionStorage.setItem(PAIRING, `#helper=${pairing.port}.${pairing.token}`);
+  state.run.client = helperClient(pairing);
+  state.run.error = '';
+  await helloHelper();
+  clearInterval(runKeepalive);
+  // Heard from every 30 seconds while paired: the helper stops what runs when the Builder goes quiet.
+  runKeepalive = setInterval(() => { if (state.run.client) helloHelper({ quiet: true }); }, 30_000);
+}
+
+/** Ask the helper which folder it is on, and what it can run, for the folder open here. */
+async function helloHelper({ quiet = false } = {}) {
+  const run = state.run;
+  if (!run.client) return renderRun();
+  const fingerprint = state.mode === 'folder' && state.folderHandle ? await folderFingerprint(state.folderHandle) : '';
+  try {
+    const { status: code, body } = await run.client.hello(fingerprint);
+    if (code === 401) {
+      forgetHelper('The helper doesn\'t know this link: it was started again since. Use the link it printed this time.');
+      return;
+    }
+    if (code !== 200 || !body) throw new Error(body?.error ?? `it answered ${code}`);
+    run.helperFolder = body.folder;
+    run.same = state.mode === 'folder' ? body.same : null;
+    run.actions = body.actions;
+    // A run still going from before (the page was reloaded): follow it again.
+    const going = body.runs.findLast((r) => ACTIVE.has(r.state));
+    if (going && !run.id) Object.assign(run, { id: going.id, action: going.action, runState: going.state, url: going.url ?? '', lines: [], next: 0 });
+    if (!quiet) run.error = '';
+    if (!quiet) status(run.same ? `Connected to the helper for ${body.folder}.` : `Connected to the helper for ${body.folder}: open that folder to run it.`);
+  } catch (error) {
+    if (!quiet) run.error = `The helper isn't answering (${error.message}). Start it again, and use the link it prints.`;
+  }
+  renderRun();
+  if (run.id && ACTIVE.has(run.runState)) followRun();
+}
+
+function forgetHelper(why) {
+  sessionStorage.removeItem(PAIRING);
+  clearInterval(runKeepalive);
+  Object.assign(state.run, { client: null, same: null, helperFolder: '', actions: [], confirming: null, error: why });
+  renderRun();
+}
+
+function renderRun() {
+  const view = runView();
+  if (!view) return;
+  const run = state.run;
+  const label = (id) => run.actions.find((a) => a.id === id)?.label ?? id;
+  Object.assign(view, {
+    state: !run.client ? 'off' : run.same === false ? 'other' : 'on',
+    folder: state.mode === 'folder' ? state.folderHandle?.name ?? '' : '',
+    helperFolder: run.helperFolder,
+    actions: run.actions.map((a) => ({ ...a, running: a.id === run.action && ACTIVE.has(run.runState) })),
+    confirming: run.confirming,
+    run: run.id,
+    runAction: run.action ? label(run.action) : '',
+    runState: run.runState,
+    url: run.runState === 'ready' ? run.url : '',
+    log: run.lines.join('\n'),
+    error: run.error,
+  });
+}
+
+/** Run one of the helper's actions; the first time, the person confirms it first. */
+async function runAction(id, confirm = false) {
+  const run = state.run;
+  if (!run.client || state.mode !== 'folder') return;
+  const fingerprint = await folderFingerprint(state.folderHandle);
+  try {
+    // Typed and not saved: the app runs what is in the files.
+    await saveDrafts('Saved what you typed before running the app.');
+    const { status: code, body } = await run.client.run(id, fingerprint, confirm);
+    if (code === 409 && body?.confirm) {
+      run.confirming = { id: body.action, label: run.actions.find((a) => a.id === body.action)?.label ?? body.action, command: body.command, script: body.script ?? '', npmrc: Boolean(body.npmrc) };
+    } else if (code !== 200) {
+      run.error = body?.error ?? `The helper refused (${code}).`;
+    } else {
+      Object.assign(run, { confirming: null, error: '', id: body.run, action: id, runState: 'running', url: '', lines: [], next: 0 });
+      run.actions = run.actions.map((a) => (a.id === id ? { ...a, confirmed: true } : a));
+      followRun();
+    }
+  } catch (error) {
+    run.error = `The helper isn't answering (${error.message}). Start it again, and use the link it prints.`;
+  }
+  renderRun();
+}
+
+/** Follow the run's output while it runs (which also keeps the helper hearing from the Builder). */
+async function followRun() {
+  if (runPolling) return;
+  runPolling = true;
+  const run = state.run;
+  try {
+    while (run.client && run.id) {
+      const id = run.id;
+      const { status: code, body } = await run.client.output(id, run.next);
+      if (id !== run.id) continue;
+      if (code !== 200 || !body) break;
+      run.lines.push(...body.lines);
+      if (run.lines.length > RUN_LINES) run.lines.splice(0, run.lines.length - RUN_LINES);
+      run.next = body.next;
+      const was = run.runState;
+      run.runState = body.state;
+      // Only an address on this computer is opened.
+      run.url = typeof body.url === 'string' && /^http:\/\/localhost:\d{1,5}\/$/.test(body.url) ? body.url : '';
+      if (was !== body.state) renderMap();
+      if (was !== 'ready' && body.state === 'ready') status(`${state.folderHandle?.name ?? 'The app'} is running: Open the app.`, 'success');
+      if (was !== body.state && (body.state === 'failed' || body.state === 'done')) status(body.state === 'done' ? 'It finished.' : 'It stopped with an error: its output says why.', body.state === 'done' ? 'success' : 'danger');
+      renderRun();
+      if (!ACTIVE.has(body.state)) break;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  } catch (error) {
+    run.error = `The helper isn't answering (${error.message}). Start it again, and use the link it prints.`;
+    renderRun();
+  } finally {
+    runPolling = false;
+  }
+}
+
 function wire() {
   app.components = libraryIndex.components.map((component) => ({ value: component.name, label: component.name })).sort((a, b) => a.label.localeCompare(b.label));
   app.addEventListener('componentopen', (event) => openLibrary(event.detail));
@@ -1123,6 +1278,29 @@ function wire() {
     if (start.pages.length > 1) start.pages = start.pages.filter((p) => p.id !== event.detail);
   }));
   app.addEventListener('startmake', () => makeApp());
+  // Run (builder-run.zb): the helper's link, its actions, a first run confirmed, stop, the app.
+  app.addEventListener('helperlink', (event) => connectHelper(event.detail));
+  app.addEventListener('runaction', (event) => { if (typeof event.detail === 'string') runAction(event.detail); });
+  app.addEventListener('confirmrun', (event) => { if (typeof event.detail === 'string') runAction(event.detail, true); });
+  app.addEventListener('cancelrun', () => { state.run.confirming = null; renderRun(); });
+  app.addEventListener('stoprun', async (event) => {
+    if (!state.run.client || event.detail !== state.run.id) return;
+    try { await state.run.client.stop(state.run.id); } catch { /* not answering: followRun says so */ }
+    followRun();
+  });
+  // A page of the running app, from the Map: its own address in the app's window.
+  app.addEventListener('seepage', (event) => {
+    const page = state.map?.pages.find((p) => p.key === event.detail);
+    if (!page || state.run.runState !== 'ready' || !state.run.url) return;
+    if (page.params.length) status(`${page.address} has a part to fill in, so the app opens at its home: add the part in the address bar.`);
+    const path = page.params.length ? '' : page.pattern.replace(/^\//, '');
+    // Only a page's own address, on the app's own origin.
+    if (/^[A-Za-z0-9._~\/-]*$/.test(path)) window.open(`${state.run.url}${path}`, '_blank', 'noopener,noreferrer');
+  });
+  // The app in its own window: never framed in the Builder (ADR 0003, decision 2).
+  app.addEventListener('openapp', (event) => {
+    if (typeof event.detail === 'string' && /^http:\/\/localhost:\d{1,5}\/$/.test(event.detail)) window.open(event.detail, '_blank', 'noopener,noreferrer');
+  });
   app.addEventListener('newapp', async () => {
     if (!('showDirectoryPicker' in window)) { status('Starting an app needs the File System Access API (Chrome, Edge).', 'danger'); return; }
     try {
@@ -1190,6 +1368,15 @@ window.zubraBuilder = {
     await customElements.whenDefined('builder-app');
     await customElements.whenDefined('builder-inspector');
     wire();
+    // Opened from the helper's link: pair with it. The link opened where the Builder already is
+    // changes only the address's #fragment (no reload): that pairs too.
+    const pair = () => {
+      const fresh = pairingOf(location.hash);
+      const pairing = readPairing();
+      if (pairing) connectHelper(`#helper=${pairing.port}.${pairing.token}`).then(() => { if (fresh && state.mode === 'folder' && state.run.same) setView('run'); });
+    };
+    pair();
+    addEventListener('hashchange', () => { if (pairingOf(location.hash)) pair(); });
     document.documentElement.dataset.ready = '';
   })(),
   openLibrary: (name) => openLibrary(name),
