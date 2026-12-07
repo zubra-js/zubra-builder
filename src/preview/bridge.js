@@ -181,6 +181,11 @@ export function bridge({ channel, setup }) {
       const defined = await Promise.race([customElements.whenDefined(setup.tag).then(() => true), new Promise((resolve) => setTimeout(resolve, 8000, false))]);
       if (!defined) send({ zb: 'error', message: `<${setup.tag}> was never defined: one of the preview's modules didn't run` });
       Object.assign(element, setup.props);
+      // The frames around a page: what the router gives them (`route`: the page being shown).
+      for (const [index, frame] of (setup.frames ?? []).entries()) {
+        const host = document.querySelector(`[data-zb-frame="${index}"]`);
+        if (host) Object.assign(host, frame.props);
+      }
       // Each variant: the same instance, with one prop set to one of its values.
       for (const variant of document.querySelectorAll('[data-zb-variant]')) {
         const index = Number(variant.getAttribute('data-zb-variant'));

@@ -1,0 +1,71 @@
+<!--
+  Start an app (plan/decisions/0005-guided-start.md): in an empty folder, the app's name and its
+  pages, and every file the Builder will write for them, each with what it is for. It shows what
+  the controller (src/app/main.js) gives it and reports what the person does; the controller plans
+  the files (src/core/starter.js) and writes them, as one undo step.
+  @fires startname - The app's name was typed; `detail` is the text.
+  @fires startpage - A page's name or address was typed; `detail` is `{ id, field, value }`, `field` being `title` or `address`.
+  @fires startadd - "Add a page" was pressed.
+  @fires startremove - A page's Remove was pressed; `detail` is its id.
+  @fires startmake - "Make the app" was pressed.
+-->
+<script>
+  import { emit } from '@zubra/runtime'
+  import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/text-field.zb'
+</script>
+<style>
+  :host { display: grid; grid-template-columns: minmax(0, 1fr) minmax(20rem, 34rem); block-size: 100%; min-block-size: 0; }
+  .st-answers { overflow: auto; padding: 1rem 1.25rem; display: grid; gap: 1rem; align-content: start; }
+  .st-plan { overflow: auto; padding: 1rem; border-inline-start: 1px solid var(--border); display: grid; gap: 0.75rem; align-content: start; }
+  h2 { margin: 0; font-size: 1.15rem; }
+  h3 { margin: 0; font-size: 1rem; }
+  p { margin: 0; font-size: 0.9rem; }
+  .st-sub { color: var(--muted-foreground); }
+  .st-pages { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  .st-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0.5rem; align-items: end; padding: 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); }
+  .st-error { padding: 0.6rem 0.75rem; border: 1px solid var(--destructive); border-radius: var(--radius); color: var(--destructive); }
+  .st-files { display: grid; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+  .st-file { display: grid; gap: 0.1rem; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); }
+  .st-file code { font-size: 0.82rem; overflow-wrap: anywhere; }
+  .st-file span { font-size: 0.82rem; color: var(--muted-foreground); }
+</style>
+<builder-start folder="" name="" pages={[]} files={[]} error="">
+  <section class="st-answers" aria-label="Your app">
+    <div>
+      <h2>Start an app in {folder || 'this folder'}</h2>
+      <p class="st-sub">Say what it's called and which pages it has. The Builder writes the files a Zubra app needs: you can read every one in Code, and one Undo takes them all away.</p>
+    </div>
+    <text-field id="start-name" required label="The app's name" description="Its title, at the top of every page, and its package's name. Like Corner Bakery." value={name} oninput={(event) => emit('startname', event.target.value)}></text-field>
+    <div>
+      <h3>Its pages</h3>
+      <p class="st-sub">Each page has a name (its title, and its link in the menu) and an address: / is the home page; /orders/:id is one page for every order, and :id is the part of the address it reads.</p>
+    </div>
+    <ul id="start-pages" class="st-pages">
+      <zb-each items={pages} as="page" key={page.id}>
+        <li class="st-page" data-page={page.id} role="group" aria-label={'Page ' + page.n}>
+          <text-field class="st-title" required label="Name" value={page.title} oninput={(event) => emit('startpage', { id: page.id, field: 'title', value: event.target.value })}></text-field>
+          <text-field class="st-address" required label="Address" value={page.address} oninput={(event) => emit('startpage', { id: page.id, field: 'address', value: event.target.value })}></text-field>
+          <action-button class="st-remove" variant="ghost" size="sm" disabled={pages.length < 2} onclick={() => emit('startremove', page.id)}>Remove</action-button>
+        </li>
+      </zb-each>
+    </ul>
+    <div>
+      <action-button id="start-add" variant="outline" size="sm" onclick={() => emit('startadd')}>Add a page</action-button>
+    </div>
+  </section>
+  <aside class="st-plan" aria-label="What will be written">
+    <h3>What the Builder will write</h3>
+    <!-- Not an alert: it changes as the person types, and isn't to interrupt them. -->
+    <p zb-if={error} id="start-error" class="st-error"><strong>Not yet:</strong> {error}</p>
+    <ul zb-else id="start-files" class="st-files">
+      <zb-each items={files} as="file" key={file.key}>
+        <li class="st-file" data-file={file.key}><code>{file.key.slice(1)}</code><span>{file.why}</span></li>
+      </zb-each>
+    </ul>
+    <p class="st-sub">Nothing is installed or run. To run the app afterwards, in a terminal in this folder: npm install, then npm run dev.</p>
+    <div>
+      <action-button id="start-make" variant="primary" disabled={Boolean(error)} onclick={() => emit('startmake')}>Make the app</action-button>
+    </div>
+  </aside>
+</builder-start>

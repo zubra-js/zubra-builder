@@ -6,6 +6,7 @@
   `#preview-host`.
   @fires componentopen - A Zubra UI component was picked; `detail` is its name.
   @fires folderopen - Open folder… was pressed.
+  @fires newapp - New app… was pressed (pick an empty folder to start an app in).
   @fires fileopen - A file was picked in the tree; `detail` is its key.
   @fires historypress - The pointer went down on Undo or Redo, before the click (a text field's pending input is about to be left).
   @fires undo - Undo was pressed.
@@ -13,7 +14,9 @@
   @fires pickingchange - "Select in preview" was switched; `detail` is whether it is on.
   @fires saveas - Save as… was pressed.
   @fires variantschange - "Show variants" was switched; `detail` is whether it is on.
+  @fires framechange - "Show in its frame" was switched (a page only); `detail` is whether it is on.
   @fires viewchange - Map, Design or Code was picked; `detail` is `'map'`, `'design'` or `'code'`.
+  The start of a new app (`view` is `'start'`) is its own view, builder-start.zb; it fires its own events.
 -->
 <script>
   import { emit } from '@zubra/runtime'
@@ -26,6 +29,7 @@
   import './builder-inspector.zb'
   import './builder-map.zb'
   import './builder-code.zb'
+  import './builder-start.zb'
 
   // A click, or Enter or Space, on the tree item of the file already open (the tree sends no
   // change for it).
@@ -36,7 +40,7 @@
   }
 </script>
 <style>
-  :host { display: grid; grid-template-rows: auto 1fr; block-size: 100%; }
+  :host { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; block-size: 100%; }
   .bar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem 1rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--border); }
   .brand { align-self: center; font-size: 1.05rem; }
   .title { align-self: center; color: var(--muted-foreground); min-width: 8rem; }
@@ -47,7 +51,7 @@
   .preview { grid-area: preview; display: flex; flex-direction: column; min-height: 0; padding: 0.75rem; gap: 0.5rem; }
   .preview-host { flex: 1; min-height: 20rem; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; display: grid; place-items: stretch; }
   .problems { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 0.85rem; }
-  .status { margin: 0; min-height: 1.4em; color: var(--muted-foreground); font-size: 0.88rem; }
+  .status { margin: 0; min-height: 1.4em; padding: 0.3rem 1rem; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 0.88rem; }
   .status[data-tone="success"] { color: var(--foreground); }
   .status[data-tone="danger"] { color: var(--destructive); }
   /* position: the inspector holds absolutely placed bits (copy-button's hidden status); without a
@@ -56,9 +60,10 @@
   .views { display: flex; gap: 0.25rem; align-self: center; }
   .map-pane { min-height: 0; overflow: hidden; }
   .code-pane { min-height: 0; overflow: hidden; }
-  .panes[hidden], .map-pane[hidden], .code-pane[hidden] { display: none; }
+  .start-pane { min-height: 0; overflow: hidden; }
+  .panes[hidden], .map-pane[hidden], .code-pane[hidden], .start-pane[hidden] { display: none; }
 </style>
-<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false}>
+<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false} framable={false} in-frame={true}>
   <header class="bar">
     <strong class="brand">Zubra Builder</strong>
     <!-- Map: how the opened app is made. Design: the editor. -->
@@ -71,17 +76,22 @@
     <span id="title" class="title">{heading}</span>
     <select-field id="component" class="pick" label="Zubra UI component" placeholder="Open a component…" options={components} value={component} onvaluechange={(event) => event.detail && emit('componentopen', event.detail)}></select-field>
     <action-button id="open-folder" variant="outline" size="sm" onclick={() => emit('folderopen')}>Open folder…</action-button>
+    <action-button id="new-app" variant="outline" size="sm" onclick={() => emit('newapp')}>New app…</action-button>
     <!-- Two buttons, each its own tab stop (a tool-bar's single roving stop never reached them: both start disabled). -->
     <div role="group" aria-label="History" class="history">
       <action-button id="undo" variant="ghost" size="sm" disabled={!canUndo} onpointerdown={() => emit('historypress')} onclick={() => emit('undo')}>Undo</action-button>
       <action-button id="redo" variant="ghost" size="sm" disabled={!canRedo} onpointerdown={() => emit('historypress')} onclick={() => emit('redo')}>Redo</action-button>
     </div>
     <toggle-switch zb-if={view === 'design'} id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
+    <toggle-switch zb-if={view === 'design' && framable} id="in-frame" label="Show in its frame" checked={inFrame} oncheckedchange={(event) => emit('framechange', event.detail)}></toggle-switch>
     <toggle-switch zb-if={view === 'design'} id="variants" label="Show variants" checked={variants} oncheckedchange={(event) => emit('variantschange', event.detail)}></toggle-switch>
     <action-button zb-if={library} id="save-as" variant="ghost" size="sm" onclick={() => emit('saveas')}>Save as…</action-button>
   </header>
   <section id="map-pane" class="map-pane" hidden={view !== 'map'} aria-label="Map">
     <builder-map id="map"></builder-map>
+  </section>
+  <section id="start-pane" class="start-pane" hidden={view !== 'start'} aria-label="Start an app">
+    <builder-start id="start"></builder-start>
   </section>
   <section id="code-pane" class="code-pane" hidden={view !== 'code'} aria-label="Code">
     <builder-code id="code"></builder-code>
@@ -95,10 +105,11 @@
       <alert-banner zb-if={problems} id="problems" class="problems" variant="danger" heading="The compiler refused the file">{problems}</alert-banner>
       <!-- The controller puts the preview's iframe here. -->
       <div id="preview-host" class="preview-host"></div>
-      <p id="status" class="status" role="status" aria-live="polite" data-tone={tone}>{status}</p>
     </section>
     <aside class="inspector" aria-label="Inspector">
       <builder-inspector id="inspector"></builder-inspector>
     </aside>
   </main>
+  <!-- What the Builder last did or couldn't do, whichever view is shown. -->
+  <p id="status" class="status" role="status" aria-live="polite" data-tone={tone}>{status}</p>
 </builder-app>

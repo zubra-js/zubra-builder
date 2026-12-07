@@ -11,15 +11,19 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API). Three views, at the top:
+Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API).
+
+**New app…** (or opening an empty folder) starts a whole app: say what it's called and which pages it has, see every file it will write and what each is for, then **Make the app**. It writes a frame around every page with a link to each, the pages, an error page, a Node server with Zubra's router, `package.json` and a README, as one undo step. To run it: `npm install`, then `npm run dev`, in that folder. ([ADR 0005](plan/decisions/0005-guided-start.md))
+
+Three views, at the top:
 
 - **Map:** how the opened app is made, read from its files. Its pages grouped by the frame (layout) they open in, each with its address in plain words, who can see it, and the part of the app it belongs to. **Design this page** opens it. Nothing in the app is run or changed. ([ADR 0003](plan/decisions/0003-system-mode.md))
-- **Design:** the component running, with an inspector for its props (below).
+- **Design:** the component running, with an inspector for its props (below). A page runs inside the frames the router draws it in (its app's header and menu); **Show in its frame** turns that off.
 - **Code:** the Workbench ([ADR 0004](plan/decisions/0004-workbench.md)).
   - Write the code in an editor; the preview and every compiler output follow what you type, before you save.
   - The outputs are server HTML, the element module, the standalone element, CSS, types, a page's server half, interface, manifest, editor data and the framework wrapper.
   - **Explain** says what each part of the file does in JavaScript terms.
-  - **New…** makes a component, page or frame from a few answers.
+  - **New…** makes a component, page, frame or form from a few answers. A page goes in the app's components folder, its link goes in the app's menu, and it can use the folder's building blocks (imported and placed), all as one undo step. A form posts what was typed to a `'use server'` function, checked again on the server, and shows its answer.
   - Ctrl+S saves, as one undo step.
 
 - **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props. The trail above it, or Escape, goes back up to the component; a click on the stage around the component selects it too.

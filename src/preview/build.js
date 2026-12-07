@@ -167,8 +167,10 @@ const escapeAttr = (text) => String(text).replace(/&/g, '&amp;').replace(/"/g, '
  * @param {string[]} options.modules the preview's modules, in order (previewModules)
  * @param {object} [options.locals] the project's own `.js` modules, by bare specifier
  * @param {object} options.instance what to render: `{ tag, at, attrs, props, html, opener, trigger,
- *   variants }`. `variants`, when given, is `[{ name, values }]`: the preview adds an instance per
- *   value, with that prop set (an empty list says the component has none).
+ *   variants, frames }`. `variants`, when given, is `[{ name, values }]`: the preview adds an instance per
+ *   value, with that prop set (an empty list says the component has none). `frames`, when given, is
+ *   `[{ tag, at, props }]`, outermost first: the frames (the app's shell, its layouts) the router draws
+ *   a page inside, each holding the next in its default slot, and the page in the innermost.
  * @param {object} options.assets `{ origin, runtime: { specifier: url }, styles: [url], imports: { specifier: url } }`
  * @param {string} options.channel a token the bridge puts on every message
  */
@@ -199,6 +201,9 @@ export function previewDocument({ modules, locals = {}, instance, assets, channe
   // marked as the component itself (a click on any of them selects it).
   const variants = (instance.variants ?? []).flatMap(({ name, values }) => values.map((value) => ({ name, value })));
   const element = (extra, variant = null) => `<${instance.tag}${extra} data-zb-at="${escapeAttr(instance.at)}"${attrsFor(variant)}>${instance.html ?? ''}</${instance.tag}>`;
+  // A page inside its frames, as the router draws it: each frame's default slot holds the next.
+  const frames = instance.frames ?? [];
+  const framed = (inner) => frames.reduceRight((html, frame, i) => `<${frame.tag} data-zb-frame="${i}" data-zb-at="${escapeAttr(frame.at)}">${html}</${frame.tag}>`, inner);
   let index = 0;
   const gallery = !instance.variants ? ''
     : !instance.variants.length ? `<p class="variants-none" data-zb-variants>&lt;${instance.tag}&gt; has no variants: none of its props has a fixed set of values.</p>`
@@ -209,6 +214,7 @@ export function previewDocument({ modules, locals = {}, instance, assets, channe
     opener: Boolean(instance.opener),
     trigger: instance.trigger ? { event: instance.trigger.event, detail: instance.trigger.detail ?? null } : null,
     variants,
+    frames: frames.map((frame) => ({ tag: frame.tag, props: frame.props ?? {} })),
   };
   return `<!doctype html>
 <html lang="en">
@@ -232,7 +238,7 @@ ${(assets.styles ?? []).map((href) => `<link rel="stylesheet" href="${escapeAttr
 <script>(${bridge.toString()})(${inlineJson({ channel, setup })});</script>
 </head>
 <body>
-<div class="stage" data-preview>${opener}${trigger}${element(' data-zb-instance')}${gallery}</div>
+<div class="stage" data-preview>${opener}${trigger}${framed(element(' data-zb-instance'))}${gallery}</div>
 ${modules.map((code) => `<script type="module" src="${escapeAttr(dataUrl(code))}"></script>`).join('\n')}
 </body>
 </html>`;

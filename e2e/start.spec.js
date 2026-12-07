@@ -1,0 +1,231 @@
+// A whole app from scratch (plan/decisions/0005-guided-start.md): an empty folder starts an app
+// from its name and pages; the files are one undo step and land on the Map; then pages are added
+// from the Code view, wired into the app's menu and using its building blocks.
+import { expect, test } from '@playwright/test';
+import { appPlan } from '../src/core/starter.js';
+import { builderState, openBuilder, openFolder, stored } from './helpers.js';
+
+/** Whether a path is in the private file system's project folder: a file, a folder, or nothing. */
+const there = (page, path) => page.evaluate(async (path) => {
+  let dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
+  const parts = path.split('/');
+  for (const part of parts.slice(0, -1)) {
+    dir = await dir.getDirectoryHandle(part).catch(() => null);
+    if (!dir) return 'gone';
+  }
+  const name = parts.at(-1);
+  if (await dir.getFileHandle(name).then(() => true, () => false)) return 'file';
+  return (await dir.getDirectoryHandle(name).then(() => true, () => false)) ? 'folder' : 'gone';
+}, path);
+
+/** A made app's files, as `openFolder` takes them (no leading slash). */
+const appFiles = (answers) => Object.fromEntries(appPlan(answers).files.map((file) => [file.key.slice(1), file.text]));
+
+test('an empty folder starts an app: its name and pages, every file it will write, then one change on the Map; Undo takes it all away', async ({ page }) => {
+  const errors = await openBuilder(page);
+  await openFolder(page, {}, { preview: false });
+  await expect(page.locator('#start-pane')).toBeVisible();
+  expect((await builderState(page)).view).toBe('start');
+  // Before anything is written: the files the answers make, each with what it is for.
+  await page.locator('#start-name input').fill('Corner Bakery');
+  await expect(page.locator('#start-files [data-file="/components/home-page.zb"]')).toContainText('The page at /');
+  await page.locator('#start-add button').click();
+  // A page with no name yet: what's missing, in words, and nothing can be made.
+  await expect(page.locator('#start-error')).toContainText('Page 2 needs a name');
+  await expect(page.locator('#start-make button')).toBeDisabled();
+  const second = page.locator('#start-pages li').nth(1);
+  await second.locator('.st-title input').fill('Our menu');
+  // The address follows the name until it is typed.
+  await expect(second.locator('.st-address input')).toHaveValue('/our-menu');
+  await expect(page.locator('#start-files [data-file]')).toHaveCount(8);
+  await expect(page.locator('#status')).toBeVisible();
+  await page.locator('#start-make button').click();
+  // Written, all of it, and the Map reads it as an app with its own server.
+  await expect.poll(async () => (await builderState(page)).view).toBe('map');
+  await expect(page.locator('#map [data-page]')).toHaveCount(2);
+  await expect(page.locator('#map-heading')).toContainText('corner-bakery');
+  await expect(page.locator('#status')).toContainText('npm install, then npm run dev');
+  expect(JSON.parse(await stored(page, 'package.json')).dependencies['@zubra/router']).toMatch(/^\^6\./);
+  expect(await stored(page, 'components/app.zb')).toContain('<a href="/our-menu"');
+  expect(await stored(page, 'server.js')).toContain('createRouter');
+  expect((await builderState(page)).entry).toBe('/components/home-page.zb');
+  // Design this page: it runs, inside the app's frame.
+  await page.locator('#design-page button').click();
+  await expect(page.locator('#preview[data-ready]')).toBeAttached();
+  await expect(page.frameLocator('#preview').locator('home-page h1')).toHaveText('Home');
+  // One undo: every file, and the folders made for them, gone; the start again, the answers kept.
+  await page.locator('#undo').click();
+  // The last written is undone first: the frame, in components/, goes last, and its folder with it.
+  await expect.poll(() => there(page, 'components')).toBe('gone');
+  expect(await there(page, 'package.json')).toBe('gone');
+  await expect.poll(async () => (await builderState(page)).view).toBe('start');
+  await expect(page.locator('#start-name input')).toHaveValue('Corner Bakery');
+  await expect(page.locator('#status')).toContainText('Undid new app Corner Bakery (8 files)');
+  // One redo: all of it again, and the Map.
+  await page.locator('#redo').click();
+  await expect.poll(() => there(page, 'components/our-menu-page.zb')).toBe('file');
+  await expect.poll(async () => (await builderState(page)).view).toBe('map');
+  await expect(page.locator('#map [data-page]')).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
+
+test('a folder that has some of the files already: the start says which, and writes nothing', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, { 'package.json': '{ "name": "mine" }\n', 'notes.txt': 'mine\n' }, { preview: false });
+  await expect(page.locator('#start-error')).toContainText('already has package.json');
+  await expect(page.locator('#start-make button')).toBeDisabled();
+  expect(await stored(page, 'package.json')).toBe('{ "name": "mine" }\n');
+});
+
+test('a new page from the Code view: it goes in the app\'s components folder, its link in the menu (over typing not yet saved), and it uses a building block, all one undo step', async ({ page }) => {
+  await openBuilder(page);
+  const files = appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] });
+  files['components/parts/opening-hours.zb'] = '<opening-hours>\n  <p>Open every day, 7 to 3.</p>\n</opening-hours>\n';
+  await openFolder(page, files);
+  await page.locator('#view-code button').click();
+  // Typing in the frame, not saved: making the page saves it first, and the link goes in after it.
+  await page.locator('#code-files').getByText('app.zb').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/app.zb');
+  await page.locator('#code-host .cm-line', { hasText: '<main>' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' <p class="notice">Typed, not saved');
+  await expect(page.locator('#code-dirty')).toBeVisible();
+  // Open a building block in a folder of its own: the new page still goes in components/.
+  await page.locator('#code-files').getByText('opening-hours.zb').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/parts/opening-hours.zb');
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('page');
+  await page.locator('#new-name input').fill('visit-page');
+  await page.locator('#new-address input').fill('/visit');
+  await expect(page.locator('#new-link')).toBeVisible();
+  await page.locator('#new-uses [data-use="/components/parts/opening-hours.zb"] input').check();
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/visit-page.zb');
+  const made = await stored(page, 'components/visit-page.zb');
+  expect(made).toContain("import './parts/opening-hours.zb'");
+  expect(made).toContain('<opening-hours></opening-hours>');
+  expect(made).toContain("'use route /visit'");
+  const frame = await stored(page, 'components/app.zb');
+  expect(frame).toContain('<p class="notice">Typed, not saved</p>');
+  expect(frame).toContain("<a href=\"/visit\" aria-current={route.path === '/visit' ? 'page' : null}>Visit</a>");
+  await expect(page.locator('#status')).toContainText("Its link is in /components/app.zb's menu");
+  // The Map has it, in the app's frame.
+  await page.locator('#view-map button').click();
+  await expect(page.locator('#map [data-page]')).toHaveCount(2);
+  // One undo: the page and its link; the typing, saved as its own step before, stays.
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'components/visit-page.zb')).toBe('gone');
+  await expect.poll(() => stored(page, 'components/app.zb')).not.toContain('/visit');
+  expect(await stored(page, 'components/app.zb')).toContain('Typed, not saved');
+});
+
+test('a folder that was there before the app is left after its undo', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, { 'components/.keep': '' }, { preview: false });
+  await page.locator('#start-name input').fill('Corner Bakery');
+  await page.locator('#start-make button').click();
+  await expect.poll(async () => (await builderState(page)).view).toBe('map');
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'components/app.zb')).toBe('gone');
+  expect(await there(page, 'components')).toBe('folder');
+  expect(await there(page, 'components/.keep')).toBe('file');
+});
+
+test('New: what can\'t be made says why where it was typed, and the form stays open to fix it', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] }));
+  await page.locator('#view-code button').click();
+  await page.locator('#code-new button').click();
+  await page.locator('#new-name input').fill('Order');
+  await page.locator('#new-make button').click();
+  await expect(page.locator('#status')).toContainText('lower case with at least one dash');
+  await expect(page.locator('#status')).toBeVisible();
+  await expect(page.locator('#code-new-form')).toBeVisible();
+  await page.locator('#new-name input').fill('order-card');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/order-card.zb');
+  await expect(page.locator('#code-new-form')).toHaveCount(0);
+});
+
+test('Design shows a page inside its frame, as the router draws it; a click in the frame says whose it is; the switch shows the page alone', async ({ page }) => {
+  const errors = await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }, { title: 'Our menu', address: '/menu' }] }));
+  await page.locator('#files').getByText('our-menu-page.zb').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/our-menu-page.zb');
+  // The Map is read in the background; then the page is drawn again, in its frame.
+  const preview = page.frameLocator('#preview');
+  await expect(preview.locator('[data-zb-frame="0"]')).toBeAttached();
+  await expect(preview.locator('app-shell our-menu-page h1')).toHaveText('Our menu');
+  await expect(preview.locator('app-shell .brand')).toHaveText('Corner Bakery');
+  // The frame is given the page's route: its link is the one marked.
+  await expect(preview.locator('app-shell nav a[aria-current="page"]')).toHaveText('Our menu');
+  // A click in the frame: not the page's to edit, and the status says whose it is.
+  const selected = (await builderState(page)).selection;
+  await preview.locator('app-shell .brand').click();
+  await expect(page.locator('#status')).toContainText('part of the frame around this page, /components/app.zb');
+  expect((await builderState(page)).selection).toEqual(selected);
+  // A click in the page still selects in the page.
+  await preview.locator('our-menu-page h1').click();
+  await expect(page.locator('#inspector')).toContainText('<h1>');
+  // Show in its frame, off: the page alone.
+  await page.locator('#in-frame [role=switch]').click();
+  await expect(page.locator('#preview[data-ready]')).toBeAttached();
+  await expect(preview.locator('our-menu-page h1')).toHaveText('Our menu');
+  await expect(preview.locator('app-shell')).toHaveCount(0);
+  // A component that isn't a page has no switch.
+  await page.locator('#files').getByText('app.zb').click();
+  await expect(page.locator('#in-frame')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a frame deleted outside the Builder: the page is still previewed, alone, and the Map is read again', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }, { title: 'Our menu', address: '/menu' }] }));
+  await page.locator('#files').getByText('home-page.zb').click();
+  const preview = page.frameLocator('#preview');
+  await expect(preview.locator('[data-zb-frame="0"]')).toBeAttached();
+  await page.evaluate(async () => {
+    const project = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
+    await (await project.getDirectoryHandle('components')).removeEntry('app.zb');
+  });
+  await page.locator('#files').getByText('our-menu-page.zb').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/our-menu-page.zb');
+  await expect(preview.locator('our-menu-page h1')).toHaveText('Our menu');
+  await expect(preview.locator('app-shell')).toHaveCount(0);
+  await expect(page.locator('#in-frame')).toHaveCount(0);
+});
+
+test('New: a form, whose answers go to a function on the server; then a page that uses it', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] }));
+  await page.locator('#view-code button').click();
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('form');
+  await expect(page.locator('#new-props')).toHaveCount(0);
+  await page.locator('#new-name input').fill('contact-form');
+  await page.locator('#new-fields input').fill('name, email: email, message: long text');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-form.zb');
+  const made = await stored(page, 'components/contact-form.zb');
+  expect(made).toContain("'use server'");
+  expect(made).toContain('<form action={send} onaction={answered}>');
+  await expect(page.locator('#status')).toContainText('To put it on a page');
+  // Explain: the server function and the form; the server half has the function.
+  await expect(page.locator('#explain [data-note="action"]')).toHaveCount(2);
+  await expect(page.locator('#explain [data-note="action"]').first()).toContainText('runs on the server');
+  await page.locator('[data-tab="server"]').click();
+  await expect(page.locator('#output-host .cm-content')).toContainText('Fill in email');
+  // A page that uses it: imported, placed, and linked in the menu.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('page');
+  await page.locator('#new-name input').fill('contact-page');
+  await page.locator('#new-address input').fill('/contact');
+  await page.locator('#new-uses [data-use="/components/contact-form.zb"] input').check();
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-page.zb');
+  const contact = await stored(page, 'components/contact-page.zb');
+  expect(contact).toContain("import './contact-form.zb'");
+  expect(contact).toContain('<contact-form said={said}></contact-form>');
+  expect(contact).toContain('export async function load({ params, result })');
+  expect(await stored(page, 'components/app.zb')).toContain('<a href="/contact"');
+});

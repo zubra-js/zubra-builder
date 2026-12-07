@@ -116,6 +116,41 @@ export class Workspace extends EventTarget {
     });
   }
 
+  /**
+   * Write several files as one change: one undo step, all or nothing (a new app, or a new page
+   * and the link to it in the app's frame). `changes` is `[{ key, text, create, from }]`: with
+   * `create`, the file must not exist yet; without, `from` is the text the new one was made from,
+   * and if the file isn't that any more (a save, another editor) it is a Conflict: nothing is
+   * written over a change the new text didn't see. If any write fails, the ones made before it
+   * are put back, and the error is thrown (a Conflict names its file). Returns `{ changed, keys }`.
+   */
+  change(changes, label) {
+    return this.serial(async () => {
+      const written = [];
+      try {
+        for (const { key, text, create = false, from } of changes) {
+          const before = create ? null : await this.read(key);
+          if (!create && from !== undefined && from !== before) throw new Conflict(key);
+          await this.store.write(key, text, before);
+          written.push({ key, before, after: text });
+        }
+      } catch (error) {
+        for (const step of written.reverse()) {
+          try { await this.store.write(step.key, step.before, step.after); } catch { /* as much as can be put back */ }
+        }
+        throw error;
+      }
+      const group = { label };
+      for (const step of written) {
+        this.#hold(step.key, step.after);
+        this.done.push({ ...step, label, group });
+      }
+      this.undone.length = 0;
+      if (written.length) this.#changed(written[0].key, 'change');
+      return { changed: written.length > 0, keys: written.map((step) => step.key) };
+    });
+  }
+
   #record(key, before, after, label, cause) {
     this.#hold(key, after);
     this.done.push({ key, before, after, label });
@@ -132,19 +167,50 @@ export class Workspace extends EventTarget {
   get canUndo() { return this.done.length > 0; }
   get canRedo() { return this.undone.length > 0; }
 
-  /** Put the last edit's file back as it was. Returns the step, or null. */
+  /**
+   * Put the last change's files back as they were. Returns its step (`keys`: every file it put
+   * back), or null.
+   */
   undo() {
-    return this.serial(() => this.#undo());
+    return this.serial(() => this.#move(this.done, this.undone, 'undo'));
   }
 
-  async #undo() {
-    const step = this.done.at(-1);
-    if (!step) return null;
-    await this.#writeBack(step, step.before, step.after);
-    this.#hold(step.key, step.before);
-    this.undone.push(this.done.pop());
-    this.#changed(step.key, 'undo');
-    return step;
+  /** The steps on top of `stack` that are one change: the top one, and those in its group. */
+  #top(stack) {
+    const top = stack.at(-1);
+    if (!top) return [];
+    let i = stack.length - 1;
+    while (i > 0 && top.group && stack[i - 1].group === top.group) i--;
+    return stack.slice(i).reverse(); // the last written first
+  }
+
+  /**
+   * Undo (or redo) the change on top of `from`: each of its files written back, the last written
+   * first (redo: the first). If one can't be, those already written back are put forward again, so
+   * a change is never left half undone.
+   */
+  async #move(from, to, direction) {
+    const undo = direction === 'undo';
+    const steps = undo ? this.#top(from) : this.#top(from).reverse();
+    if (!steps.length) return null;
+    const moved = [];
+    try {
+      for (const step of steps) {
+        await this.#writeBack(step, undo ? step.before : step.after, undo ? step.after : step.before);
+        moved.push(step);
+      }
+    } catch (error) {
+      for (const step of moved.reverse()) {
+        try { await this.store.write(step.key, undo ? step.after : step.before, undo ? step.before : step.after); } catch { /* as much as can be put back */ }
+      }
+      throw error;
+    }
+    for (const step of steps) this.#hold(step.key, undo ? step.before : step.after);
+    from.splice(from.length - steps.length, steps.length);
+    // Kept in the order they were written, whichever stack: the next move takes them as one again.
+    to.push(...(undo ? [...steps].reverse() : steps));
+    this.#changed(steps[0].key, direction);
+    return { ...steps[0], keys: steps.map((step) => step.key) };
   }
 
   /**
@@ -167,19 +233,9 @@ export class Workspace extends EventTarget {
     }
   }
 
-  /** Make the last undone edit again. Returns the step, or null. */
+  /** Make the last undone change again. Returns its step (`keys`: every file), or null. */
   redo() {
-    return this.serial(() => this.#redo());
-  }
-
-  async #redo() {
-    const step = this.undone.at(-1);
-    if (!step) return null;
-    await this.#writeBack(step, step.after, step.before);
-    this.#hold(step.key, step.after);
-    this.done.push(this.undone.pop());
-    this.#changed(step.key, 'redo');
-    return step;
+    return this.serial(() => this.#move(this.undone, this.done, 'redo'));
   }
 
   /**

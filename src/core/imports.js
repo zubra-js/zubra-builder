@@ -129,6 +129,19 @@ export function importersIn(texts, key, resolve) {
   return [...found].sort();
 }
 
+/**
+ * The specifier file `from` imports file `to` by: `./order-card.zb` beside it, `../shared/x.zb`
+ * from a folder below. Both are keys (`/components/routes/menu.zb`).
+ */
+export function relativeSpecifier(from, to) {
+  const here = from.split('/').slice(1, -1);
+  const there = to.split('/').slice(1);
+  let same = 0;
+  while (same < here.length && same < there.length - 1 && here[same] === there[same]) same++;
+  const up = here.length - same;
+  return `${up ? '../'.repeat(up) : './'}${there.slice(same).join('/')}`;
+}
+
 /** The imports of a `.zb` file's `<script>` blocks, with offsets in the whole file. */
 export function zbImports(text) {
   const doc = scan(text);

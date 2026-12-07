@@ -58,6 +58,19 @@ const decoder = () => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
  */
 export function directoryStore(root) {
   const handles = new Map();
+  // Folders this store made (for a new file): a removal that leaves one empty removes it too, so
+  // undoing a new app leaves the folder as it was. A folder that was there before is never removed.
+  const made = new Set();
+  /** Remove the folders above a removed file that this store made and that are now empty, innermost first. */
+  const prune = async (dirs, parts) => {
+    for (let i = parts.length - 1; i > 0; i--) {
+      const path = `/${parts.slice(0, i).join('/')}`;
+      if (!made.has(path)) break;
+      if (!(await dirs[i].entries().next()).done) break;
+      await dirs[i - 1].removeEntry(parts[i - 1]);
+      made.delete(path);
+    }
+  };
   const handleFor = async (key) => {
     if (!handles.has(key)) {
       const parts = key.split('/').filter(Boolean);
@@ -92,26 +105,51 @@ export function directoryStore(root) {
     async write(key, text, expected) {
       const parts = key.split('/').filter(Boolean);
       if (expected === null) {
-        // Create: the file must not exist yet (folders are made as needed).
-        let dir = root;
-        for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+        // Create: the file must not exist yet (folders are made as needed). Only a folder that isn't
+        // there is made, and remembered as made; any other failure to look one up is thrown.
+        const dirs = [root];
+        for (const [i, part] of parts.slice(0, -1).entries()) {
+          let next = await dirs.at(-1).getDirectoryHandle(part).catch((error) => {
+            if (error?.name === 'NotFoundError') return null;
+            throw error;
+          });
+          if (!next) {
+            next = await dirs.at(-1).getDirectoryHandle(part, { create: true });
+            made.add(`/${parts.slice(0, i + 1).join('/')}`);
+          }
+          dirs.push(next);
+        }
+        const dir = dirs.at(-1);
         const exists = await dir.getFileHandle(parts.at(-1)).then(() => true, () => false);
         if (exists) throw new Conflict(key);
         const handle = await dir.getFileHandle(parts.at(-1), { create: true });
+        try {
+          const writable = await handle.createWritable();
+          try {
+            await writable.write(new TextEncoder().encode(text));
+            await writable.close();
+          } catch (error) {
+            await writable.abort().catch(() => {});
+            throw error;
+          }
+        } catch (error) {
+          // A file made but not written (out of space, permission taken back): not left behind.
+          await dir.removeEntry(parts.at(-1)).catch(() => {});
+          await prune(dirs, parts).catch(() => {});
+          throw error;
+        }
         handles.set(key, handle);
-        const writable = await handle.createWritable();
-        await writable.write(new TextEncoder().encode(text));
-        await writable.close();
         return;
       }
       const handle = await handleFor(key);
       if ((await readText(handle)) !== expected) throw new Conflict(key);
       if (text === null) {
         // Remove: only the file the Builder created and nobody changed since.
-        let dir = root;
-        for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
-        await dir.removeEntry(parts.at(-1));
+        const dirs = [root];
+        for (const part of parts.slice(0, -1)) dirs.push(await dirs.at(-1).getDirectoryHandle(part));
+        await dirs.at(-1).removeEntry(parts.at(-1));
         handles.delete(key);
+        await prune(dirs, parts);
         return;
       }
       const writable = await handle.createWritable();

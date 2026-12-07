@@ -86,10 +86,10 @@ test('a pick maps through the text the frame was built from (a draft), and so do
   const h2 = doc.elements.find((e) => e.name === 'h2');
   // The innermost mark in the opened file wins; marks of other files are the insides of components.
   frame.say({ channel: frame.channel, zb: 'select', chain: ['1:40', markOf(draft, 'h2'), '0:0'], via: 'pointer', devtools: { component: { tag: 'x-card', file: '/card.zb', at: { line: 3 } } } });
-  assert.deepEqual(t.picks.at(-1), { path: pathOf(doc, h2), via: 'pointer', devtools: { tag: 'x-card', file: '/card.zb', line: 3 } });
+  assert.deepEqual(t.picks.at(-1), { path: pathOf(doc, h2), via: 'pointer', devtools: { tag: 'x-card', file: '/card.zb', line: 3 }, frame: null });
   // No mark in the opened file (the stage around it): the component itself.
   frame.say({ channel: frame.channel, zb: 'select', chain: ['1:12'], via: 'keyboard' });
-  assert.deepEqual(t.picks.at(-1), { path: pathOf(doc, doc.host), via: 'keyboard', devtools: null });
+  assert.deepEqual(t.picks.at(-1), { path: pathOf(doc, doc.host), via: 'keyboard', devtools: null, frame: null });
   // A mark that names no tag: a pick of nothing (the Builder still takes the focus back).
   frame.say({ channel: frame.channel, zb: 'select', chain: ['0:5'], via: 'pointer' });
   assert.equal(t.picks.at(-1).path, null);
@@ -117,7 +117,7 @@ test('what the frame says is checked field by field: forged messages are dropped
   // Bad marks are left out; odd devtools and via reduced to plain values.
   say({ channel: frame.channel, zb: 'select', chain: [42, { at: 1 }, '0:x', markOf(CARD, 'p')], via: 'mouse', devtools: { component: { tag: 7, file: {}, at: { line: 'x' } } } });
   const doc = scan(CARD);
-  assert.deepEqual(t.picks, [{ path: pathOf(doc, doc.elements.find((e) => e.name === 'p')), via: 'pointer', devtools: { tag: '', file: '', line: null } }]);
+  assert.deepEqual(t.picks, [{ path: pathOf(doc, doc.elements.find((e) => e.name === 'p')), via: 'pointer', devtools: { tag: '', file: '', line: null }, frame: null }]);
   say({ channel: frame.channel, zb: 'error', message: { toString: () => 'sneaky' } });
   say({ channel: frame.channel, zb: 'error', message: 'x'.repeat(1000) });
   assert.deepEqual(t.notes.map((n) => n.text.length), ['The preview reported an error: an error'.length, 'The preview reported an error: '.length + 300]);
@@ -146,7 +146,7 @@ test('while another entry is on its way, a pick from the frame still up selects 
   const slow = { ...t.sources, closure: async (entry) => { await gate; return t.sources.closure(entry); } };
   const next = t.preview.show({ entry: '/page.zb', workspace: t.workspace, sources: slow, host: t.host });
   frame.say({ channel: frame.channel, zb: 'select', chain: [markOf(CARD, 'h2')], via: 'pointer' });
-  assert.deepEqual(t.picks, [{ path: null, via: 'pointer', devtools: null }]);
+  assert.deepEqual(t.picks, [{ path: null, via: 'pointer', devtools: null, frame: null }]);
   open();
   assert.equal((await next).kind, 'shown');
   // The old frame is never heard again.
@@ -213,4 +213,50 @@ test('no entry: a note; moving to another host empties the one before', async ()
   assert.deepEqual(result, { kind: 'empty' });
   assert.deepEqual(t.host.shows, { note: { heading: 'File gone', text: 'Pick another one.' } });
   assert.equal(other.shows, null);
+});
+
+const SHELL = "<app-shell route={{ path: '/' }}>\n  <header>\n    <a href=\"/\">Home</a>\n  </header>\n  <zb-slot></zb-slot>\n</app-shell>\n";
+const HOME = "<script>\n  'use route /'\n</script>\n<home-page title=\"Home\">\n  <h1>{title}</h1>\n</home-page>\n";
+
+test('a page in its frames: drawn inside them as the router draws it; a pick in a frame is the frame\'s', async () => {
+  const t = setup({ '/components/app.zb': SHELL, '/components/home-page.zb': HOME });
+  const route = { path: '/', pattern: '/', params: {} };
+  const result = await t.preview.show({ entry: '/components/home-page.zb', workspace: t.workspace, sources: t.sources, host: t.host, within: [{ key: '/components/app.zb', props: { route } }] });
+  assert.equal(result.kind, 'shown');
+  assert.deepEqual(result.frames, ['/components/app.zb']);
+  const frame = t.frames.last;
+  // The page, inside the shell: the shell's mark is file 1's (the page is file 0).
+  assert.match(frame.srcdoc, /<app-shell data-zb-frame="0" data-zb-at="1:\d+"><home-page data-zb-instance data-zb-at="0:\d+"><\/home-page><\/app-shell>/);
+  assert.match(frame.srcdoc, /"frames":\[\{"tag":"app-shell","props":\{"route":\{"path":"\/","pattern":"\/","params":\{\}\}\}\}\]/);
+  frame.load();
+  frame.say({ channel: frame.channel, zb: 'ready' });
+  const shellAt = `1:${scan(SHELL).host.start}`;
+  // A click in the frame's header: the frame's, not the page's.
+  frame.say({ channel: frame.channel, zb: 'select', chain: [`1:${SHELL.indexOf('<a ')}`, shellAt], via: 'pointer' });
+  assert.deepEqual(t.picks.at(-1), { path: null, via: 'pointer', devtools: null, frame: '/components/app.zb' });
+  // A click in the page (inside the frame): the page's tag.
+  const doc = scan(HOME);
+  const h1 = doc.elements.find((e) => e.name === 'h1');
+  frame.say({ channel: frame.channel, zb: 'select', chain: [`0:${h1.start}`, `0:${doc.host.start}`, shellAt], via: 'pointer' });
+  assert.deepEqual(t.picks.at(-1), { path: pathOf(doc, h1), via: 'pointer', devtools: null, frame: null });
+});
+
+test('a frame that doesn\'t compile: the page alone, and the note says which frame', async () => {
+  const t = setup({ '/components/app.zb': '<app-shell>\n  <p>{</p>\n</app-shell>\n', '/components/home-page.zb': HOME });
+  const result = await t.preview.show({ entry: '/components/home-page.zb', workspace: t.workspace, sources: t.sources, host: t.host, within: [{ key: '/components/app.zb', props: {} }] });
+  assert.equal(result.kind, 'shown');
+  assert.deepEqual(result.frames, []);
+  assert.doesNotMatch(t.frames.last.srcdoc, /<app-shell/);
+  assert.match(t.notes.at(-1).text, /shown without its frame: \/components\/app\.zb doesn't compile/);
+  // Variants: the component alone, never in its frames.
+  const varied = await t.preview.show({ entry: '/components/home-page.zb', workspace: t.workspace, sources: t.sources, host: t.host, variants: true, within: [{ key: '/components/app.zb', props: {} }] });
+  assert.deepEqual(varied.frames, []);
+});
+
+test('a frame the Map named but whose file is gone: the page alone, and the note says which', async () => {
+  const t = setup({ '/components/home-page.zb': HOME });
+  const result = await t.preview.show({ entry: '/components/home-page.zb', workspace: t.workspace, sources: t.sources, host: t.host, within: [{ key: '/components/app.zb', props: {} }] });
+  assert.equal(result.kind, 'shown');
+  assert.deepEqual(result.frames, []);
+  assert.match(t.notes.at(-1).text, /shown without \/components\/app\.zb: it can't be read/);
 });

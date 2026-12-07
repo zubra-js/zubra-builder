@@ -69,3 +69,10 @@ The preview's policy stops everything the page loads from reaching another serve
 
 - **Chosen:** documented (ADR 0001, decision 5). In the web Builder, the folder is one the user picked in their own browser (Q4).
 - **For B6:** the desktop wrapper can refuse any navigation of the preview in its own handler (Electron's `will-navigate`, WebView2's `NavigationStarting`, Tauri's `on_navigation`).
+
+### Q10. A page in Design, alone or inside its frame
+
+Design previews the open file alone. For a page, that leaves out the app's frame around it (its header and menu), which is how people will see it. The router draws the frame on the server, and the Builder's preview doesn't run the server (ADR 0005).
+
+- **Chosen:** inside its frames, as the router draws them (ADR 0005, decision 7), with **Show in its frame** to see the page alone. The frames come from the Map, so they are drawn once the Map has been read.
+- **Not yet:** a frame's own `load` isn't run (the preview runs no server code), so a frame shows its props' defaults.

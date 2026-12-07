@@ -20,7 +20,7 @@ const RUNTIME = {
  * Notes on `text` (a component's source). `facts.interface` is the compiler's `interface` output
  * (parsed), or null if it couldn't describe the file. Returns
  * `[{ id, kind, title, text, line, start, end }]` in file order: `kind` is one of component, prop,
- * slot, event, page, layout, load, state, function, import, runtime, directive, expression,
+ * slot, event, page, layout, load, action, state, function, import, runtime, directive, expression,
  * handler, style.
  */
 export function explain(text, facts = {}) {
@@ -70,6 +70,11 @@ export function explain(text, facts = {}) {
       add('function', `Function ${match[1]}`, `${match[1]} is a function of the component, for the template's event handlers and expressions to call.`, bodyStart + match.index, bodyStart + match.index + match[0].length);
     }
   }
+  const servers = serverFunctions(text);
+  for (const { name, params, start, end } of servers) {
+    const data = /^[A-Za-z_$][\w$]*$/.test(params.split(',')[0].trim()) ? params.split(',')[0].trim() : '';
+    add('action', `${name}(): runs on the server`, `export async function ${name}(${params}) { 'use server' … } runs on the server when a form posts to it: its code, and what only it imports, never reach the browser (there, ${name} is the address it is served at). ${data ? `${data} holds what was typed, by each field's name. ` : ''}What it returns comes back to the form, as event.detail.value in its onaction.`, start, end);
+  }
   for (const imported of zbImports(text)) {
     if (/\.zb(?:\.[jt]sx)?$/.test(imported.spec)) {
       const tag = imported.spec.split('/').at(-1).replace(/\.zb(?:\.[jt]sx)?$/, '');
@@ -94,6 +99,9 @@ export function explain(text, facts = {}) {
       if (DIRECTIVES[asAttribute] && !seen.has(asAttribute)) {
         seen.add(asAttribute);
         add('directive', `${attrName}={…}`, DIRECTIVES[asAttribute], attr.start, attr.end);
+      } else if (name === 'form' && asAttribute === 'action' && servers.some((fn) => new RegExp(`^\\{\\s*${fn.name}\\s*\\}$`).test(text.slice(attr.value?.start ?? attr.end, attr.end))) && !seen.has('form-action')) {
+        seen.add('form-action');
+        add('action', `<form ${text.slice(attr.start, attr.end)}>`, 'A form whose action is a server function: it posts what was typed to it. With the actions script on the page (the server puts it there), it is sent in the background and the page stays: onaction={(event) => …} gets the answer. Without JavaScript, the browser posts and comes back to the page.', attr.start, attr.end);
       } else if (/^on[a-z]/i.test(attrName) && !seen.has(`on:${attrName}`)) {
         seen.add(`on:${attrName}`);
         add('handler', `${attrName}={…}`, `${attrName} is an event listener: ${attrName}={() => …} runs the function when the element fires "${attrName.slice(2)}" (addEventListener, written in place).`, attr.start, attr.end);
@@ -119,6 +127,40 @@ export function explain(text, facts = {}) {
     add('event', `Event ${event}`, `The component sends a "${event}" event (with emit). Whoever uses it listens with on${event}={(event) => …} and reads event.detail.`, host?.start ?? 0, host?.tag.end ?? 0, `event:${event}`);
   }
   return notes.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * The component's server functions: each `export (async) function name(…) { 'use server' … }`, the
+ * directive first in its body (comments may come before it). `[{ name, params, start, end }]`,
+ * offsets in `text`, `end` past the directive.
+ */
+export function serverFunctions(text) {
+  const found = [];
+  for (const element of scan(text).elements) {
+    if (element.name.toLowerCase() !== 'script' || !element.close) continue;
+    const bodyStart = element.tag.end;
+    const body = text.slice(bodyStart, element.close.start);
+    // Comments blanked out (offsets kept): a function commented out isn't one.
+    const code = body.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (comment) => comment.replace(/[^\n]/g, ' '));
+    for (const match of code.matchAll(/export\s+(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/g)) {
+      // Its parameters, to the matching parenthesis (a default value may hold calls).
+      let i = match.index + match[0].length;
+      for (let depth = 1; i < body.length && depth > 0; i++) {
+        if (body[i] === '(') depth++;
+        else if (body[i] === ')') depth--;
+      }
+      const params = body.slice(match.index + match[0].length, i - 1).trim();
+      const open = /^\s*\{/.exec(body.slice(i));
+      if (!open) continue;
+      const inside = body.slice(i + open[0].length);
+      const first = inside.replace(/^(?:\s+|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '');
+      const directive = /^(['"])use server\1/.exec(first);
+      if (!directive) continue;
+      const end = i + open[0].length + (inside.length - first.length) + directive[0].length;
+      found.push({ name: match[1], params, start: bodyStart + match.index, end: bodyStart + end });
+    }
+  }
+  return found;
 }
 
 const DIRECTIVES = {
