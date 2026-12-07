@@ -11,7 +11,8 @@ import { commit as libraryCommit, index as libraryIndex, sources as librarySourc
 import { addedErrors, compileErrors, EditRefused, findAttribute } from '../core/edit.js';
 import { relativeSpecifier, zbImports } from '../core/imports.js';
 import { addressProblem, appPlan, linkInFrame, suggestedAddress } from '../core/starter.js';
-import { fieldsOfModule, recordsKey, recordsModule, recordsNameProblem } from '../core/records.js';
+import { fieldsOfModule, recordsKey, recordsModule, recordsNameProblem, removesRecords } from '../core/records.js';
+import { PEOPLE, peopleModule, SIGN_IN, SIGN_UP, signInPage, signUpPage, wireServer } from '../core/people.js';
 import { aboutFile, languageOf, listedFile, problemsOf } from '../core/files.js';
 import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
@@ -752,6 +753,7 @@ async function showCode() {
     folder: newFileFolder(),
     pagesFolder: pagesFolder(),
     canLink: Boolean(frameKey()),
+    hasPeople: hasPeople(),
     frame: frameKey() ?? '',
     blocks: await buildingBlocks(),
     records: (await recordsInFolder()).map((r) => ({ value: r.key, label: `${r.name} (${r.fields.join(', ')})` })),
@@ -1003,7 +1005,7 @@ async function recordsInFolder() {
     let text = null;
     try { text = await state.workspace.store.read(at); } catch { continue; }
     const fields = fieldsOfModule(text);
-    if (fields?.length) list.push({ key: at, name: at.slice('/records/'.length, -'.js'.length), fields });
+    if (fields?.length) list.push({ key: at, name: at.slice('/records/'.length, -'.js'.length), fields, removes: removesRecords(text) });
   }
   return list.sort((a, b) => a.key.localeCompare(b.key));
 }
@@ -1013,7 +1015,7 @@ async function recordsInFolder() {
  * "DATA_DIR" }` in its package.json, and `data` in its .gitignore. None where they are already
  * there, or where there is no package.json (nothing runs it).
  */
-async function declareData() {
+async function declareData({ secrets = [] } = {}) {
   const store = state.workspace.store;
   const read = async (key) => { try { return await store.read(key); } catch { return null; } };
   const changes = [];
@@ -1021,8 +1023,11 @@ async function declareData() {
   if (manifestText === null) return changes;
   let manifest;
   try { manifest = JSON.parse(manifestText); } catch { return changes; }
-  if (manifest?.zubra?.data !== 'DATA_DIR') {
-    const next = { ...manifest, zubra: { ...(manifest.zubra ?? {}), data: 'DATA_DIR' } };
+  // And the secret settings it needs (SESSION_SECRET), which the helper makes up when it runs it.
+  const had = Array.isArray(manifest?.zubra?.secrets) ? manifest.zubra.secrets : [];
+  const wanted = [...new Set([...had, ...secrets])];
+  if (manifest?.zubra?.data !== 'DATA_DIR' || wanted.length !== had.length) {
+    const next = { ...manifest, zubra: { ...(manifest.zubra ?? {}), data: 'DATA_DIR', ...(wanted.length ? { secrets: wanted } : {}) } };
     const eol = manifestText.includes('\r\n') ? '\r\n' : '\n';
     changes.push({ key: '/package.json', text: `${JSON.stringify(next, null, 2).replace(/\n/g, eol)}${eol}`, from: manifestText });
   }
@@ -1030,6 +1035,62 @@ async function declareData() {
   if (ignore === null) changes.push({ key: '/.gitignore', text: 'data\n', create: true });
   else if (!/^\/?data\/?\s*$/m.test(ignore)) changes.push({ key: '/.gitignore', text: `${ignore}${ignore.endsWith('\n') || ignore === '' ? '' : '\n'}data\n`, from: ignore });
   return changes;
+}
+
+/** Whether the open app has sign-in (people/people.js). */
+const hasPeople = () => state.otherFiles.includes(PEOPLE);
+
+/**
+ * Sign-in for the app (src/core/people.js), as one change: the people module, the sign-in and
+ * sign-up pages, server.js giving `context` to pages and actions, package.json saying the app
+ * needs SESSION_SECRET (the helper makes one up when it runs it), and a "Sign in" link in the
+ * menu. Nothing is written if server.js can't be wired, or a file is already there.
+ */
+async function createPeople() {
+  if (state.mode !== 'folder') return;
+  if (hasPeople()) { status('This app has sign-in already (people/people.js).', 'danger'); return; }
+  await saveDrafts('Saved what you typed before adding sign-in.');
+  if (state.sources.drafts().length) return;
+  let server;
+  try { server = await state.workspace.read('/server.js'); } catch { server = null; }
+  if (server === null) { status('Sign-in goes in an app with a server.js (New app… makes one).', 'danger'); return; }
+  const wired = wireServer(server);
+  if (!wired.ok) {
+    status(`server.js couldn't be wired: ${wired.why}. Nothing was written. To wire it yourself: import { context } from './people/people.js', and give context to createActions and createRouter.`, 'danger');
+    return;
+  }
+  const changes = [
+    { key: PEOPLE, text: peopleModule(), create: true },
+    { key: SIGN_IN, text: signInPage(), create: true },
+    { key: SIGN_UP, text: signUpPage(), create: true },
+    { key: '/server.js', text: wired.text, from: server },
+    ...await declareData({ secrets: ['SESSION_SECRET'] }),
+  ];
+  // The menu's link to sign in, where the frame has one place for it.
+  const frame = frameKey();
+  let linked = '';
+  if (frame) {
+    try {
+      const before = await state.workspace.read(frame);
+      const result = linkInFrame(before, { address: '/sign-in', title: 'Sign in' });
+      if (result.ok && !addedErrors(state.compiler, frame, await closure(frame), before, result.text).length) {
+        changes.push({ key: frame, text: result.text, from: before });
+        linked = frame;
+      }
+    } catch { /* no link: the status says where sign-in is */ }
+  }
+  try {
+    await state.workspace.change(changes, 'sign-in');
+  } catch (error) {
+    status(error instanceof Conflict ? `${error.key} ${error.key === PEOPLE || error.key === SIGN_IN || error.key === SIGN_UP ? 'is already there' : 'changed outside the Builder'}: nothing was written.` : `Couldn't add sign-in: ${error.message}. Nothing was written.`, 'danger');
+    return;
+  }
+  await rescan();
+  state.mapStale = true;
+  syncButtons();
+  if (codeView()) codeView().creating = false;
+  await openFile(SIGN_IN);
+  status(`Sign-in added: /sign-in and /sign-up, accounts in people/people.js (passwords hashed), and server.js tells every page and form who is signed in.${linked ? ` "Sign in" is in ${linked}'s menu.` : ''} New…, a page: "Only for signed-in people". One Undo takes it all away.`, 'success');
 }
 
 /** The file whose component is `<tag>`, or null. */
@@ -1053,7 +1114,8 @@ const titleOf = (tag) => {
  * `linkInFrame`): one change, one undo step. Then open it. When what was typed is refused, the form
  * stays open, and the status line says why.
  */
-async function createFile({ kind, name, address, props, fields = '', keep = '', shows = '', folder, link = false, uses = [] } = {}) {
+async function createFile({ kind, name, address, props, fields = '', keep = '', shows = '', guard = false, folder, link = false, uses = [] } = {}) {
+  if (kind === 'people') return createPeople();
   const tag = String(name ?? '').trim();
   const page = kind === 'page';
   const route = page ? String(address ?? '').trim() : '';
@@ -1103,11 +1165,13 @@ async function createFile({ kind, name, address, props, fields = '', keep = '', 
   if (page && typeof shows === 'string' && shows) {
     const known = (await recordsInFolder()).find((r) => r.key === shows);
     if (!known) { status(`${shows} isn't a records module the Builder can read.`, 'danger'); return; }
-    showing = { name: known.name, path: relativeSpecifier(key, known.key), fields: known.fields };
+    // Remove, for signed-in people: an app with sign-in, and records that can be removed.
+    showing = { name: known.name, path: relativeSpecifier(key, known.key), fields: known.fields, remove: known.removes && hasPeople() };
   }
+  if (page && guard && !hasPeople()) { status('A page for signed-in people needs sign-in: New…, Sign-in for people, first.', 'danger'); return; }
   const made = kind === 'form'
     ? formFile({ tag, fields: fieldsOf(fields), keep: keeps })
-    : componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '', shows: showing });
+    : componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '', shows: showing, guard: page && (guard === 'people' || guard === 'owner') ? guard : false });
   if (!made.ok) { status(made.error, 'danger'); return; }
   // What the Builder writes compiles, with the components it uses: else nothing is written.
   let around = {};

@@ -103,6 +103,18 @@ export function actionsOf(manifest, keepsData = null) {
   return actions;
 }
 
+/** Settings an app can't ask to be made up: the system's, Node's and npm's, and the helper's own. */
+const NOT_SECRETS = new Set([...ENVIRONMENT.map((name) => name.toUpperCase()), 'PORT', 'HOST', 'DATA_DIR', 'NODE_ENV', 'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_TLS_REJECT_UNAUTHORIZED']);
+
+/**
+ * The secret settings an app says it needs (`"zubra": { "secrets": ["SESSION_SECRET"] }`), which
+ * the helper makes up for each run of the app: upper-case names, not a system, Node or npm setting.
+ */
+export function secretsOf(manifest) {
+  const names = Array.isArray(manifest?.zubra?.secrets) ? manifest.zubra.secrets : [];
+  return [...new Set(names.filter((name) => typeof name === 'string' && /^[A-Z][A-Z0-9_]{2,63}$/.test(name) && !NOT_SECRETS.has(name) && !/^(?:NODE|NPM|npm)_/i.test(name)))];
+}
+
 /** npm's own script, run with this Node: no shell, nothing on PATH that could stand in for it. */
 function npmCli() {
   const candidates = [
@@ -262,6 +274,13 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     }
     // The test copy: the app's data folder copied for this run, its own data never touched; the
     // copy is thrown away when the run ends.
+    // The secrets the app says it needs: made up for this run (a signed-in session lasts until it
+    // stops). Never one of the person's own: those are where they set them, never read here.
+    if (chosen.serves) {
+      let now = null;
+      try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { now = null; }
+      for (const name of secretsOf(now)) env[name] = randomBytes(32).toString('base64url');
+    }
     let scratch = null;
     if (chosen.copy) {
       scratch = mkdtempSync(join(tmpdir(), 'zb-data-'));
