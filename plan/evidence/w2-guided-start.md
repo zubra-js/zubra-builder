@@ -102,3 +102,34 @@ These are as ADR 0005 leaves them:
 - New apps have no forms or actions.
 - Design shows a page without its frame (Q10).
 - `package.json`, `server.js` and the README aren't in the file tree.
+
+## Round 2: a page in its frames (ADR 0005, decision 7; Q10)
+
+**What changed.** Design and the Code view's Preview draw a page inside the frames the router draws it in. A new app's home page shows inside its header and menu, with its own link marked.
+- A click in the frame selects nothing in the page and says which file the frame is.
+- **Show in its frame** shows the page alone.
+- The frames come from the Map, which is now read in the background, in its worker, as soon as a page is open.
+
+**Tests:**
+- `test/preview-session.test.js` (+3):
+  - the page inside the shell's mark, with the shell given `route`;
+  - a pick in the frame is the frame's, and a pick in the page is the page's tag;
+  - a frame that doesn't compile, or whose file is gone, gives the page alone with a note;
+  - variants are never framed.
+- `e2e/start.spec.js` (+2):
+  - the page in its frame with its link marked; a click in the frame keeps the selection and says whose it is; the switch turns it off; a component that isn't a page has no switch;
+  - a frame deleted outside the Builder still leaves the page previewed.
+
+**The review round**, ten confirmed findings, all fixed:
+- **Out-of-date frames:**
+  - A frame deleted outside the Builder left the page with no preview until the Map was read again. Missing frame files are now dropped with a note, and a rescan marks the Map out of date.
+  - A background read cleared "out of date" when it ended, even for a change made while it ran. It is now cleared when the read starts, and a change made meanwhile gets one more read.
+  - A read started elsewhere (Map, undo in the Map view, another folder) never redrew the page's frames. The check now runs in `buildMap` itself, so every read that wins does it.
+- **Repeated work:**
+  - A failed read was tried again on every refresh. A frame that doesn't compile was rebuilt after every read. Both now happen once until something changes.
+  - The Map's worker made two compiler downloads when two reads started together, and one was cut short under load. That was the flake seen in one run. The download is now shared, and a failed one is tried once more, then forgotten.
+
+```text
+npm test                         → 90 / 90
+npx playwright test (×4)         → 288 / 288   (72 tests)
+```

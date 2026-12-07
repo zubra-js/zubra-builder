@@ -49,7 +49,7 @@ test('an empty folder starts an app: its name and pages, every file it will writ
   expect(await stored(page, 'components/app.zb')).toContain('<a href="/our-menu"');
   expect(await stored(page, 'server.js')).toContain('createRouter');
   expect((await builderState(page)).entry).toBe('/components/home-page.zb');
-  // Design this page: it runs, inside nothing but itself.
+  // Design this page: it runs, inside the app's frame.
   await page.locator('#design-page button').click();
   await expect(page.locator('#preview[data-ready]')).toBeAttached();
   await expect(page.frameLocator('#preview').locator('home-page h1')).toHaveText('Home');
@@ -145,4 +145,52 @@ test('New: what can\'t be made says why where it was typed, and the form stays o
   await page.locator('#new-make button').click();
   await expect.poll(async () => (await builderState(page)).entry).toBe('/components/order-card.zb');
   await expect(page.locator('#code-new-form')).toHaveCount(0);
+});
+
+test('Design shows a page inside its frame, as the router draws it; a click in the frame says whose it is; the switch shows the page alone', async ({ page }) => {
+  const errors = await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }, { title: 'Our menu', address: '/menu' }] }));
+  await page.locator('#files').getByText('our-menu-page.zb').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/our-menu-page.zb');
+  // The Map is read in the background; then the page is drawn again, in its frame.
+  const preview = page.frameLocator('#preview');
+  await expect(preview.locator('[data-zb-frame="0"]')).toBeAttached();
+  await expect(preview.locator('app-shell our-menu-page h1')).toHaveText('Our menu');
+  await expect(preview.locator('app-shell .brand')).toHaveText('Corner Bakery');
+  // The frame is given the page's route: its link is the one marked.
+  await expect(preview.locator('app-shell nav a[aria-current="page"]')).toHaveText('Our menu');
+  // A click in the frame: not the page's to edit, and the status says whose it is.
+  const selected = (await builderState(page)).selection;
+  await preview.locator('app-shell .brand').click();
+  await expect(page.locator('#status')).toContainText('part of the frame around this page, /components/app.zb');
+  expect((await builderState(page)).selection).toEqual(selected);
+  // A click in the page still selects in the page.
+  await preview.locator('our-menu-page h1').click();
+  await expect(page.locator('#inspector')).toContainText('<h1>');
+  // Show in its frame, off: the page alone.
+  await page.locator('#in-frame [role=switch]').click();
+  await expect(page.locator('#preview[data-ready]')).toBeAttached();
+  await expect(preview.locator('our-menu-page h1')).toHaveText('Our menu');
+  await expect(preview.locator('app-shell')).toHaveCount(0);
+  // A component that isn't a page has no switch.
+  await page.locator('#files').getByText('app.zb').click();
+  await expect(page.locator('#in-frame')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a frame deleted outside the Builder: the page is still previewed, alone, and the Map is read again', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }, { title: 'Our menu', address: '/menu' }] }));
+  await page.locator('#files').getByText('home-page.zb').click();
+  const preview = page.frameLocator('#preview');
+  await expect(preview.locator('[data-zb-frame="0"]')).toBeAttached();
+  await page.evaluate(async () => {
+    const project = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
+    await (await project.getDirectoryHandle('components')).removeEntry('app.zb');
+  });
+  await page.locator('#files').getByText('our-menu-page.zb').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/our-menu-page.zb');
+  await expect(preview.locator('our-menu-page h1')).toHaveText('Our menu');
+  await expect(preview.locator('app-shell')).toHaveCount(0);
+  await expect(page.locator('#in-frame')).toHaveCount(0);
 });

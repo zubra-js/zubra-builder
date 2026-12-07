@@ -41,6 +41,8 @@ const state = {
   selection: null, // { path }
   picking: true,
   variants: false, // the preview also shows every variant of the component
+  inFrame: true, // a page is previewed inside the frames the router draws it in (ADR 0005, decision 7)
+  askedFrames: [], // the frames the preview was last asked to draw around the open page
   previewer: null, // the preview session (src/preview/session.js)
   built: null, // { entry, files }: the text the preview was last built from
   manifests: new Map(), // [key, text] → declaration
@@ -95,12 +97,56 @@ function syncButtons() {
  */
 async function refresh() {
   if (!state.entry) return syncButtons();
-  const result = await state.previewer.show({ entry: state.entry, workspace: state.workspace, sources: state.sources, host: previewHost(), variants: state.variants });
+  const around = framesFor(state.entry);
+  app.framable = around.length > 0;
+  const within = state.inFrame && !state.variants ? around : [];
+  state.askedFrames = within.map((frame) => frame.key);
+  const result = await state.previewer.show({ entry: state.entry, workspace: state.workspace, sources: state.sources, host: previewHost(), variants: state.variants, within });
   syncButtons();
   if (result.kind === 'overtaken') return;
   app.problems = result.problems ?? '';
   state.built = result.files ? { entry: state.entry, files: result.files } : null;
   if (result.kind !== 'error') await showSelection();
+  readMapSoon();
+}
+
+/**
+ * The frames the router draws page `key` in, outermost first, each with what the router gives it
+ * (`route`), from the Map (the router's own table); none for a component that isn't a page, or
+ * before the Map is read.
+ */
+function framesFor(key) {
+  if (state.mode !== 'folder' || !state.map || state.mapFor !== state.workspace) return [];
+  const page = state.map.pages.find((p) => p.key === key);
+  if (!page) return [];
+  // The page's own address: for one with :params, its pattern (there is no one address to show).
+  const route = { path: page.pattern, pattern: page.pattern, params: Object.fromEntries(page.params.map((name) => [name, ''])) };
+  return page.frames.map((frame) => ({ key: frame, props: { route } }));
+}
+
+/**
+ * Read the Map again, in the background (its worker), when this folder's hasn't been read, or the
+ * app changed since: the preview needs it for a page's frames. A read that failed isn't tried again
+ * until something changes. When it ends, a change made meanwhile (or another folder opened) means
+ * one more read. (buildMap itself draws the page again if its frames are now others.)
+ */
+let mapReading = null;
+function readMapSoon() {
+  if (state.mode !== 'folder' || mapReading) return;
+  if (state.mapFor === state.workspace && !state.mapStale) return;
+  mapReading = buildMap().catch(() => {}).finally(() => {
+    mapReading = null;
+    if (state.mode === 'folder' && (state.mapStale || state.mapFor !== state.workspace)) readMapSoon();
+  });
+}
+
+/** A Map just read: if the open page's frames are other than the ones last drawn, draw it again. */
+async function framesChanged() {
+  if (!state.entry) return;
+  const around = framesFor(state.entry);
+  app.framable = around.length > 0;
+  const want = state.inFrame && !state.variants ? around.map((frame) => frame.key) : [];
+  if (want.join(' ') !== state.askedFrames.join(' ')) await refresh();
 }
 
 /** Nothing open in the preview: `heading`, and why. */
@@ -114,7 +160,7 @@ function placeholder(heading, text) {
  * takes every click), so the Builder takes the keyboard focus back: Ctrl+Z after a click is the
  * Builder's. The preview can never ask for an undo itself: it runs the project's code.
  */
-async function onPick({ path, via, devtools }) {
+async function onPick({ path, via, devtools, frame = null }) {
   // Typing in an inspector field not yet committed belongs to the tag it was typed for: leave the
   // field first, which commits it there (its change fires now, before the selection moves).
   if (focusInInspector()) {
@@ -126,6 +172,11 @@ async function onPick({ path, via, devtools }) {
   // A pointer pick takes the focus to the preview's frame, from wherever it was: Escape and the
   // arrow keys then act on the selection, not on the control that last had the focus.
   if (via !== 'keyboard') previewHost().focus({ preventScroll: true });
+  // In the frame around the page: not the page's to edit. Say whose it is.
+  if (frame) {
+    status(`That's part of the frame around this page, ${frame}: every page in it shows it. Open ${frame} to change it.`);
+    return;
+  }
   if (!path) return;
   state.selection = { path };
   state.errors = {};
@@ -394,6 +445,7 @@ async function history(direction) {
   }
   await refresh();
   if (state.view === 'code') await showCode();
+  if (state.view === 'map' && mapReading) await mapReading;
   if (state.view === 'map' && state.mapStale) await buildMap();
   // A button disabled under the focus drops it to the page: keep it on the history buttons.
   if (from) {
@@ -568,6 +620,7 @@ async function rescan({ undone = false } = {}) {
   state.sources.relist(state.keys);
   app.files = treeOf(state.keys);
   for (const key of state.sources.drafts()) if (!state.keys.includes(key)) state.sources.draft(key, null);
+  state.mapStale = true;
   if (state.entry && !state.keys.includes(state.entry)) {
     // Taken away by an undo (the status line says so already), or by another editor.
     if (!undone) status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
@@ -610,6 +663,8 @@ async function buildMap() {
   Object.assign(view, { loading: true, error: '' });
   mapWorker ??= new Worker(new URL('./system-worker.js', import.meta.url), { type: 'module' });
   const source = state.mode === 'folder' ? { handle: state.folderHandle } : { files: librarySources };
+  // What this read sees: a change from now on marks the Map out of date again.
+  state.mapStale = false;
   const answer = await new Promise((resolve) => {
     const listen = (event) => {
       if (event.data?.id !== id) return;
@@ -620,13 +675,14 @@ async function buildMap() {
     mapWorker.postMessage({ id, ...source });
   });
   if (id !== mapRequests) return; // a later reading overtook this one
+  if (state.workspace !== forWorkspace) return; // another folder: its own reading follows
   state.map = answer.map ?? null;
   state.mapFor = forWorkspace;
-  state.mapStale = false;
   view.loading = false;
   view.error = answer.error ?? '';
   if (state.map && !state.map.pages.some((page) => page.key === state.mapSelected)) state.mapSelected = null;
   renderMap();
+  await framesChanged();
 }
 
 /** Give the Map view what the map says (src/app/map-view.js). */
@@ -647,6 +703,8 @@ async function setView(view) {
   const before = state.view ?? 'design';
   state.view = view;
   app.view = view;
+  // A reading already under way (for a page's frames) is the one shown: not a second one.
+  if (view === 'map' && mapReading) await mapReading;
   if (view === 'map' && (!state.map || state.mapFor !== state.workspace || state.mapStale)) await buildMap();
   // The preview moves with the view: it is drawn again in the pane now shown.
   if ((view === 'code') !== (before === 'code') && view !== 'map') await refresh();
@@ -1057,6 +1115,11 @@ function wire() {
       await openDirectory(await showDirectoryPicker({ mode: 'readwrite' }));
       if (state.view !== 'start') status('That folder already has Zubra components, so it is open as it is. To start a new app, pick an empty folder.');
     } catch (error) { if (error.name !== 'AbortError') status(error.message, 'danger'); }
+  });
+  app.addEventListener('framechange', (event) => {
+    state.inFrame = Boolean(event.detail);
+    app.inFrame = state.inFrame;
+    refresh();
   });
   app.addEventListener('variantschange', (event) => {
     state.variants = Boolean(event.detail);

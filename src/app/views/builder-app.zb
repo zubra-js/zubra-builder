@@ -14,6 +14,7 @@
   @fires pickingchange - "Select in preview" was switched; `detail` is whether it is on.
   @fires saveas - Save as… was pressed.
   @fires variantschange - "Show variants" was switched; `detail` is whether it is on.
+  @fires framechange - "Show in its frame" was switched (a page only); `detail` is whether it is on.
   @fires viewchange - Map, Design or Code was picked; `detail` is `'map'`, `'design'` or `'code'`.
   The start of a new app (`view` is `'start'`) is its own view, builder-start.zb; it fires its own events.
 -->
@@ -62,7 +63,7 @@
   .start-pane { min-height: 0; overflow: hidden; }
   .panes[hidden], .map-pane[hidden], .code-pane[hidden], .start-pane[hidden] { display: none; }
 </style>
-<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false}>
+<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false} framable={false} in-frame={true}>
   <header class="bar">
     <strong class="brand">Zubra Builder</strong>
     <!-- Map: how the opened app is made. Design: the editor. -->
@@ -82,6 +83,7 @@
       <action-button id="redo" variant="ghost" size="sm" disabled={!canRedo} onpointerdown={() => emit('historypress')} onclick={() => emit('redo')}>Redo</action-button>
     </div>
     <toggle-switch zb-if={view === 'design'} id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
+    <toggle-switch zb-if={view === 'design' && framable} id="in-frame" label="Show in its frame" checked={inFrame} oncheckedchange={(event) => emit('framechange', event.detail)}></toggle-switch>
     <toggle-switch zb-if={view === 'design'} id="variants" label="Show variants" checked={variants} oncheckedchange={(event) => emit('variantschange', event.detail)}></toggle-switch>
     <action-button zb-if={library} id="save-as" variant="ghost" size="sm" onclick={() => emit('saveas')}>Save as…</action-button>
   </header>

@@ -42,10 +42,15 @@ Zubra's own starter (`npm create zubra`, framework `server`) writes a server wit
    - A new file can use the folder's building blocks: each one picked is imported with its relative path and placed once, to be moved where it goes.
    - What can't be made says why on the status line, which is now shown in every view. The form stays open to fix it.
 6. **A page's title is also its prop's default.** The Builder's preview doesn't run `load`, which runs on the server, so the default is what Design shows.
+7. **A page is previewed inside its frames, as the router draws it** (answers Q10):
+   - The frames are the ones the Map reads from the router's own table, outermost first. The Map is read in the background, in its worker, so the page is drawn again once they are known.
+   - Each frame's default slot holds the next, and the innermost holds the page. Each frame is given the `route` the router would give it, so its menu marks the page shown.
+   - A click in a frame selects nothing in the page, and says which file the frame is.
+   - **Show in its frame** turns it off. Variants are shown without frames.
+   - A frame that doesn't compile: the page is shown alone, and the status line says which frame.
 
 ## Not decided here
 
 - Running the app from the Builder. Today the README and the status line say `npm install`, then `npm run dev`. That needs the local helper (ADR 0003, S2).
 - Forms and actions (`@zubra/actions`) in a new app.
-- Previewing a page inside its frame. Design shows the page alone.
 - Showing `package.json`, `server.js` and the README in the Builder's file tree, which lists `.zb` files only.

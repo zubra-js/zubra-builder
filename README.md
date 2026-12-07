@@ -18,7 +18,7 @@ Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files
 Three views, at the top:
 
 - **Map:** how the opened app is made, read from its files. Its pages grouped by the frame (layout) they open in, each with its address in plain words, who can see it, and the part of the app it belongs to. **Design this page** opens it. Nothing in the app is run or changed. ([ADR 0003](plan/decisions/0003-system-mode.md))
-- **Design:** the component running, with an inspector for its props (below).
+- **Design:** the component running, with an inspector for its props (below). A page runs inside the frames the router draws it in (its app's header and menu); **Show in its frame** turns that off.
 - **Code:** the Workbench ([ADR 0004](plan/decisions/0004-workbench.md)).
   - Write the code in an editor; the preview and every compiler output follow what you type, before you save.
   - The outputs are server HTML, the element module, the standalone element, CSS, types, a page's server half, interface, manifest, editor data and the framework wrapper.

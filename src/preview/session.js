@@ -32,8 +32,9 @@ const BOM = String.fromCharCode(0xfeff);
  * @param {object} [deps.demos]    Zubra UI's demo content, by tag (site/demos.js)
  * @param {(key, files) => object|null} deps.manifestOf   a component's manifest declaration, or null
  * @param {() => Promise<void>} [deps.relist]   list the folder again (a file was deleted or renamed)
- * @param {(pick) => void} deps.onPick   `{ path, via, devtools }` for every well-formed pick from the
- *   current frame; `path` is the picked tag's path in the entry's text, or null when it names nothing
+ * @param {(pick) => void} deps.onPick   `{ path, via, devtools, frame }` for every well-formed pick from the
+ *   current frame; `path` is the picked tag's path in the entry's text, or null when it names nothing;
+ *   `frame`, the key of the frame (shell, layout) the pick was in, when it was in one, else null
  * @param {(note) => void} deps.onNote   `{ text, tone }` for the status line
  * @param {() => string} [deps.token]    a new channel token
  * @returns {{ show(request): Promise<object>, tell(wish): void }}
@@ -56,18 +57,23 @@ export function createPreview({ compiler, frames, assets, demos = {}, manifestOf
   };
 
   /** The entry's files, after syncing them with the disk; a file gone means one relist, then again. */
-  async function gather(entry, workspace, sources) {
+  async function gather(entry, workspace, sources, around = []) {
+    const all = async () => {
+      let files = await sources.closure(entry);
+      for (const key of around) files = { ...(await sources.closure(key)), ...files };
+      return files;
+    };
     for (let attempt = 0; ; attempt++) {
       try {
         let gone = false;
-        for (const key of Object.keys(await sources.closure(entry))) {
+        for (const key of Object.keys(await all())) {
           if (!key.startsWith('/')) continue; // a package's component: never the project's to sync
           const changed = await workspace.sync(key);
           if (changed === 'gone') gone = true;
           else if (changed) onNote({ text: `${key} changed outside the Builder; it's shown as it is now.`, tone: 'neutral' });
         }
         if (gone) throw Object.assign(new Error('a file was deleted or renamed outside the Builder'), { name: 'NotFoundError' });
-        return await sources.closure(entry);
+        return await all();
       } catch (error) {
         if (error?.name === 'NotFoundError' && relist && attempt === 0) {
           await relist();
@@ -86,8 +92,10 @@ export function createPreview({ compiler, frames, assets, demos = {}, manifestOf
    * - `error`: it couldn't be read or built; a note is drawn, and said (`message`);
    * - `empty`: `entry` was null; the `empty` note is drawn;
    * - `overtaken`: a later `show` started; this one changed nothing.
+   * `within`, for a page: `[{ key, props }]`, outermost first, the frames the router draws it in (the
+   * app's shell, its layouts), each given `props` (`route`). Not with `variants`.
    */
-  async function show({ entry, workspace, sources, host, variants = false, empty = { heading: 'Nothing open', text: '' } }) {
+  async function show({ entry, workspace, sources, host, variants = false, within = [], empty = { heading: 'Nothing open', text: '' } }) {
     const number = ++generation;
     const overtaken = () => number !== generation;
     requested = entry;
@@ -98,12 +106,35 @@ export function createPreview({ compiler, frames, assets, demos = {}, manifestOf
       return { kind: 'empty' };
     }
     try {
-      const files = await gather(entry, workspace, sources);
-      if (overtaken()) return { kind: 'overtaken' };
-      const extras = await sources.scripts(files);
-      for (const text of sources.takeNotes()) onNote({ text, tone: 'neutral' });
-      if (overtaken()) return { kind: 'overtaken' };
-      const compiled = compilePreview(compiler, files, entry, extras);
+      let around = variants ? [] : within.filter((frame) => frame?.key && frame.key !== entry);
+      const build = async (keys) => {
+        const files = await gather(entry, workspace, sources, keys);
+        if (overtaken()) return null;
+        const extras = await sources.scripts(files);
+        for (const text of sources.takeNotes()) onNote({ text, tone: 'neutral' });
+        if (overtaken()) return null;
+        return { files, compiled: compilePreview(compiler, files, entry, extras) };
+      };
+      let built = await build(around.map((frame) => frame.key));
+      if (!built) return { kind: 'overtaken' };
+      // A frame whose file isn't there (deleted or renamed since the Map was read): the page without it.
+      const missing = around.filter((frame) => typeof built.files[frame.key] !== 'string');
+      if (missing.length) {
+        onNote({ text: `${entry} is shown without ${missing.map((frame) => frame.key).join(' and ')}: it can't be read.`, tone: 'neutral' });
+        around = around.filter((frame) => !missing.includes(frame));
+      }
+      // A frame that doesn't compile: the page alone, and said so (its own problems are its frame's).
+      if (!built.compiled.ok && around.length) {
+        const alone = await build([]);
+        if (!alone) return { kind: 'overtaken' };
+        if (alone.compiled.ok) {
+          const broken = built.compiled.diagnostics.find((d) => d.file && d.file !== entry)?.file ?? around[0].key;
+          onNote({ text: `${entry} is shown without its frame: ${broken} doesn't compile as it is.`, tone: 'neutral' });
+          built = alone;
+          around = [];
+        }
+      }
+      const { files, compiled } = built;
       if (!compiled.ok) {
         drop();
         into(host);
@@ -114,19 +145,23 @@ export function createPreview({ compiler, frames, assets, demos = {}, manifestOf
       }
       const doc = scan(files[entry]);
       const channel = token();
+      const framing = around.map((frame) => {
+        const host = scan(files[frame.key]).host;
+        return host ? { key: frame.key, index: compiled.keys.indexOf(frame.key), tag: host.name, at: `${compiled.keys.indexOf(frame.key)}:${host.start}`, props: frame.props ?? {} } : null;
+      }).filter(Boolean);
       const srcdoc = previewDocument({
         modules: previewModules(compiler, compiled.modules),
         locals: compiled.locals,
-        instance: { ...instanceFor(doc, demos[doc.host?.name]), variants: variants ? variantsOf(propsOf(manifestOf(entry, files))) : null },
+        instance: { ...instanceFor(doc, demos[doc.host?.name]), variants: variants ? variantsOf(propsOf(manifestOf(entry, files))) : null, frames: framing },
         assets,
         channel,
       });
       drop();
       into(host);
-      const session = { host, entry, files, channel, ready: false, loads: 0 };
+      const session = { host, entry, files, channel, ready: false, loads: 0, frames: new Map(framing.map((frame) => [frame.index, frame.key])) };
       session.frame = frames.mount(host, { srcdoc, title: `Preview of ${entry}`, onLoad: () => loaded(session), onMessage: (data) => received(session, data) });
       current = session;
-      return { kind: 'shown', files, problems: '' };
+      return { kind: 'shown', files, problems: '', frames: framing.map((frame) => frame.key) };
     } catch (error) {
       if (overtaken()) return { kind: 'overtaken' };
       drop();
@@ -178,7 +213,9 @@ export function createPreview({ compiler, frames, assets, demos = {}, manifestOf
     } else if (message.zb === 'error') {
       onNote({ text: `The preview reported an error: ${message.message}`, tone: 'danger' });
     } else if (message.zb === 'select') {
-      onPick({ path: requested === session.entry ? pickedPath(session, message.chain) : null, via: message.via, devtools: message.devtools });
+      const current = requested === session.entry;
+      const frame = current ? frameOf(session, message.chain) : null;
+      onPick({ path: current && !frame ? pickedPath(session, message.chain) : null, via: message.via, devtools: message.devtools, frame });
     }
   }
 
@@ -212,6 +249,18 @@ function pickedPath(session, chain) {
   return element ? pathOf(doc, element) : null;
 }
 
+
+/**
+ * The frame a pick was in, or null: the first mark, innermost first, that is the page's own or a
+ * frame's decides (a mark in a component used inside either is passed over).
+ */
+function frameOf(session, chain) {
+  for (const [file] of chain) {
+    if (file === 0) return null;
+    if (session.frames.has(file)) return session.frames.get(file);
+  }
+  return null;
+}
 
 /** Why something couldn't be read, in words. */
 function reason(error) {
