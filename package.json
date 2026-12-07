@@ -20,11 +20,19 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@codemirror/lang-css": "6.3.1",
+    "@codemirror/lang-html": "6.4.12",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-json": "6.0.2",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
     "@zag-js/combobox": "1.47.0",
     "@zag-js/vanilla": "1.47.0",
     "@zubra/compiler": "6.0.6",
     "@zubra/router": "6.0.6",
     "@zubra/runtime": "6.0.6",
+    "codemirror": "6.0.2",
     "zubra-ui": "github:zubra-js/zubra-ui#8ee30e2"
   },
   "devDependencies": {

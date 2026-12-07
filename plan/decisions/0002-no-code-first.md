@@ -1,5 +1,7 @@
 # 0002: No code needed to design an app
 
+*Corrected by ADR 0004, the same day: the reader knows JavaScript but not Zubra. Plain words still explain Zubra, but the code is never hidden; "Developer details" below gives way to a Code view.*
+
 *Status: accepted, 2026-12-06. Asked for by the project's owner after reviewing the MVP: the person using the Builder must get a full WYSIWYG editor, and must not need to understand code to design a whole app.*
 
 *Order, as decided the same day:*

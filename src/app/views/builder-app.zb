@@ -13,7 +13,7 @@
   @fires pickingchange - "Select in preview" was switched; `detail` is whether it is on.
   @fires saveas - Save as… was pressed.
   @fires variantschange - "Show variants" was switched; `detail` is whether it is on.
-  @fires viewchange - Map or Design was picked; `detail` is `'map'` or `'design'`.
+  @fires viewchange - Map, Design or Code was picked; `detail` is `'map'`, `'design'` or `'code'`.
 -->
 <script>
   import { emit } from '@zubra/runtime'
@@ -25,6 +25,7 @@
   import 'zubra-ui/components/tree-view.zb'
   import './builder-inspector.zb'
   import './builder-map.zb'
+  import './builder-code.zb'
 
   // A click, or Enter or Space, on the tree item of the file already open (the tree sends no
   // change for it).
@@ -54,7 +55,8 @@
   .inspector { grid-area: inspector; overflow: auto; position: relative; padding: 0.75rem 1rem; border-left: 1px solid var(--border); }
   .views { display: flex; gap: 0.25rem; align-self: center; }
   .map-pane { min-height: 0; overflow: hidden; }
-  .panes[hidden], .map-pane[hidden] { display: none; }
+  .code-pane { min-height: 0; overflow: hidden; }
+  .panes[hidden], .map-pane[hidden], .code-pane[hidden] { display: none; }
 </style>
 <builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false}>
   <header class="bar">
@@ -63,6 +65,7 @@
     <div role="group" aria-label="View" class="views">
       <action-button id="view-map" variant={view === 'map' ? 'primary' : 'outline'} size="sm" disabled={!opened} onclick={() => emit('viewchange', 'map')}>Map</action-button>
       <action-button id="view-design" variant={view === 'design' ? 'primary' : 'outline'} size="sm" onclick={() => emit('viewchange', 'design')}>Design</action-button>
+      <action-button id="view-code" variant={view === 'code' ? 'primary' : 'outline'} size="sm" disabled={!opened} onclick={() => emit('viewchange', 'code')}>Code</action-button>
     </div>
     <action-button zb-if={fromMap && view === 'design'} id="back-to-map" variant="ghost" size="sm" onclick={() => emit('viewchange', 'map')}>Back to the map</action-button>
     <span id="title" class="title">{heading}</span>
@@ -80,7 +83,10 @@
   <section id="map-pane" class="map-pane" hidden={view !== 'map'} aria-label="Map">
     <builder-map id="map"></builder-map>
   </section>
-  <main class="panes" hidden={view === 'map'}>
+  <section id="code-pane" class="code-pane" hidden={view !== 'code'} aria-label="Code">
+    <builder-code id="code"></builder-code>
+  </section>
+  <main class="panes" hidden={view !== 'design'}>
     <nav zb-if={files.length > 0} id="files-pane" class="files" aria-label="Files">
       <!-- The tree sends no change for the file already open: a click on it is reported too (the Builder then selects its component). -->
       <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)} onclick={pickedAgain} onkeydown={pickedAgain}></tree-view>

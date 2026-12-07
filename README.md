@@ -11,7 +11,16 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API).
+Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API). Three views, at the top:
+
+- **Map:** how the opened app is made, read from its files. Its pages grouped by the frame (layout) they open in, each with its address in plain words, who can see it, and the part of the app it belongs to. **Design this page** opens it. Nothing in the app is run or changed. ([ADR 0003](plan/decisions/0003-system-mode.md))
+- **Design:** the component running, with an inspector for its props (below).
+- **Code:** the Workbench ([ADR 0004](plan/decisions/0004-workbench.md)).
+  - Write the code in an editor; the preview and every compiler output follow what you type, before you save.
+  - The outputs are server HTML, the element module, the standalone element, CSS, types, a page's server half, interface, manifest, editor data and the framework wrapper.
+  - **Explain** says what each part of the file does in JavaScript terms.
+  - **New…** makes a component, page or frame from a few answers.
+  - Ctrl+S saves, as one undo step.
 
 - **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props. The trail above it, or Escape, goes back up to the component; a click on the stage around the component selects it too.
 - **Edit:** change a prop in the inspector. Each change is written back to the file as a minimal edit.

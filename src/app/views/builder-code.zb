@@ -1,0 +1,102 @@
+<!--
+  The Workbench: write a component's code, see it run, see what the compiler makes of it, and read
+  what each part does. The controller (src/app/main.js) puts the editor in #code-host, the preview
+  in #code-preview-host and an output viewer in #output-host.
+  @fires fileopen - A file was picked in the list; `detail` is its key.
+  @fires save - Save was pressed (Ctrl+S in the editor does the same).
+  @fires tabchange - A tab was picked; `detail` is its id (explain, preview, or an output's id).
+  @fires notepick - A note in Explain was picked; `detail` is its line.
+  @fires create - The New form was sent; `detail` is `{ kind, name, address, props, folder }`.
+-->
+<script>
+  import { emit } from '@zubra/runtime'
+  import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/alert-banner.zb'
+  import 'zubra-ui/components/select-field.zb'
+  import 'zubra-ui/components/text-field.zb'
+  import 'zubra-ui/components/tree-view.zb'
+
+  let creating = false
+  let kind = 'component'
+  let name = ''
+  let address = ''
+  let props = ''
+  const kinds = [
+    { value: 'component', label: 'A component (a building block)' },
+    { value: 'page', label: 'A page (has an address)' },
+    { value: 'frame', label: 'A frame (wraps pages)' },
+  ]
+  function send() {
+    emit('create', { kind, name, address, props, folder })
+  }
+</script>
+<style>
+  :host { display: grid; grid-template-columns: 14rem minmax(0, 1fr) minmax(22rem, 38%); block-size: 100%; min-block-size: 0; }
+  .wb-files { overflow: auto; padding: 0.75rem; border-inline-end: 1px solid var(--border); }
+  .wb-editor { display: grid; grid-template-rows: auto auto 1fr; min-block-size: 0; }
+  .wb-head { display: flex; gap: 0.5rem; align-items: center; padding: 0.45rem 0.75rem; border-block-end: 1px solid var(--border); }
+  .wb-file { font-family: ui-monospace, monospace; font-size: 0.85rem; flex: 1; overflow-wrap: anywhere; }
+  .wb-dirty { color: var(--muted-foreground); font-size: 0.8rem; }
+  .wb-new { display: grid; gap: 0.5rem; padding: 0.75rem; border-block-end: 1px solid var(--border); background: var(--muted); }
+  .wb-new p { margin: 0; font-size: 0.82rem; color: var(--muted-foreground); }
+  .wb-code-host { min-block-size: 0; overflow: hidden; }
+  .wb-side { display: grid; grid-template-rows: auto auto 1fr; min-block-size: 0; border-inline-start: 1px solid var(--border); position: relative; }
+  .wb-tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.45rem 0.6rem; border-block-end: 1px solid var(--border); }
+  .wb-tab { padding: 0.2rem 0.55rem; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: none; font: inherit; font-size: 0.8rem; cursor: pointer; }
+  .wb-tab[aria-selected="true"] { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+  .wb-tab[data-failed] { text-decoration: line-through; }
+  .wb-about { margin: 0; padding: 0.5rem 0.75rem; font-size: 0.82rem; color: var(--muted-foreground); border-block-end: 1px solid var(--border); }
+  .wb-pane { min-block-size: 0; overflow: auto; }
+  .wb-pane[hidden] { display: none; }
+  .wb-host { block-size: 100%; }
+  .wb-notes { margin: 0; padding: 0.5rem 0.75rem; list-style: none; display: grid; gap: 0.4rem; }
+  .wb-note { display: grid; gap: 0.15rem; inline-size: 100%; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius); background: none; font: inherit; text-align: start; cursor: pointer; }
+  .wb-note:hover { background: var(--accent); }
+  .wb-note strong { font-size: 0.85rem; }
+  .wb-note span { font-size: 0.82rem; color: var(--muted-foreground); }
+  .wb-note small { font-size: 0.72rem; color: var(--muted-foreground); }
+  .wb-problems { margin: 0.5rem 0.75rem; }
+  .wb-problems ul { margin: 0; padding-inline-start: 1rem; font-size: 0.82rem; }
+</style>
+<builder-code file="" dirty={false} folder="" can-create={false} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
+  <nav class="wb-files" aria-label="Files">
+    <tree-view zb-if={files.length > 0} id="code-files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)}></tree-view>
+  </nav>
+  <section class="wb-editor" aria-label="Code">
+    <div class="wb-head">
+      <span id="code-file" class="wb-file">{file || 'No file open'}</span>
+      <span zb-if={dirty} id="code-dirty" class="wb-dirty">Not saved</span>
+      <action-button id="code-save" variant="primary" size="sm" disabled={!dirty} onclick={() => emit('save')}>Save</action-button>
+      <action-button zb-if={canCreate} id="code-new" variant="outline" size="sm" onclick={() => (creating = !creating)}>New…</action-button>
+    </div>
+    <div zb-if={creating} id="code-new-form" class="wb-new" role="group" aria-label="Make a new file">
+      <select-field id="new-kind" label="What to make" options={kinds} value={kind} onvaluechange={(event) => (kind = event.detail)}></select-field>
+      <text-field id="new-name" label="Its tag name" description="Lower case with a dash, like order-card: the HTML tag you will write to use it." value={name} oninput={(event) => (name = event.target.value)}></text-field>
+      <text-field zb-if={kind !== 'component'} id="new-address" label={kind === 'page' ? 'Its address' : 'The addresses it wraps'} description={kind === 'page' ? 'Like /orders or /orders/:id (:id is a part of the address the page reads).' : 'Like / (every page) or /shop (pages under /shop).'} value={address} oninput={(event) => (address = event.target.value)}></text-field>
+      <text-field id="new-props" label="Its props (optional)" description="Inputs, like function parameters: name: kind, separated by commas. Kinds: text, number, yes/no, list. Like: title: text, total: number" value={props} oninput={(event) => (props = event.target.value)}></text-field>
+      <p>It goes in {folder || 'the folder'}. The file is written for you; then it's yours to edit.</p>
+      <action-button id="new-make" variant="primary" size="sm" onclick={() => { send(); creating = false }}>Make it</action-button>
+    </div>
+    <div id="code-host" class="wb-code-host"></div>
+  </section>
+  <aside class="wb-side" aria-label="What it does and what it becomes">
+    <div class="wb-tabs" role="tablist">
+      <zb-each items={tabs} as="item" key={item.id}>
+        <button type="button" role="tab" class="wb-tab" data-tab={item.id} data-failed={item.failed ? '' : null} aria-selected={item.id === tab ? 'true' : 'false'} onclick={() => emit('tabchange', item.id)}>{item.label}</button>
+      </zb-each>
+    </div>
+    <p id="output-about" class="wb-about">{about}</p>
+    <div class="wb-pane">
+      <alert-banner zb-if={problems.length > 0} id="code-problems" class="wb-problems" variant="danger" heading="What the compiler says">
+        <ul><zb-each items={problems} as="problem" key={problem.id}><li>{problem.text}</li></zb-each></ul>
+      </alert-banner>
+      <ul id="explain" class="wb-notes" hidden={tab !== 'explain'}>
+        <zb-each items={notes} as="note" key={note.id}>
+          <li><button type="button" class="wb-note" data-note={note.kind} onclick={() => emit('notepick', note.line)}><strong>{note.title}</strong><span>{note.text}</span><small>line {note.line}</small></button></li>
+        </zb-each>
+      </ul>
+      <div id="code-preview-host" class="wb-host" hidden={tab !== 'preview'}></div>
+      <div id="output-host" class="wb-host" hidden={tab === 'explain' || tab === 'preview'}></div>
+    </div>
+  </aside>
+</builder-code>

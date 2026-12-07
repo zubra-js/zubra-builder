@@ -9,18 +9,24 @@ import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
 import { EditRefused } from '../core/edit.js';
-import { importersIn, importSpecifiers, zbImports } from '../core/imports.js';
+import { zbImports } from '../core/imports.js';
+import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
-import { COMPONENT_FILE, Conflict, directoryStore, memoryStore } from '../core/stores.js';
+import { Conflict, directoryStore, memoryStore } from '../core/stores.js';
 import { Workspace } from '../core/workspace.js';
-import { compilePreview, isJsx, previewDocument, previewModules, resolveKey } from '../preview/build.js';
+import { isJsx, resolveKey } from '../preview/build.js';
+import { iframeFrames } from '../preview/frames.js';
+import { createPreview } from '../preview/session.js';
 import { propCommit, resetCommit, verifier } from './commit.js';
 import { loadCompiler } from './compiler.js';
 import { inspectorRows } from './inspector.js';
-import { instanceFor } from './instance.js';
-import { usageOf, variantsOf } from './usage.js';
+import { usageOf } from './usage.js';
 import { mapViewOf } from './map-view.js';
+import { createEditor, createViewer } from './code-editor.js';
+import { explain } from '../core/explain.js';
+import { outputsOf } from '../core/outputs.js';
+import { componentFile } from '../core/scaffold.js';
 
 const app = document.querySelector('builder-app');
 
@@ -34,49 +40,19 @@ const state = {
   selection: null, // { path }
   picking: true,
   variants: false, // the preview also shows every variant of the component
-  preview: null, // { entry, frame, channel, keys, ready, files }
+  previewer: null, // the preview session (src/preview/session.js)
+  built: null, // { entry, files }: the text the preview was last built from
   manifests: new Map(), // [key, text] → declaration
   devtools: null,
   errors: {}, // prop name → message, for the selected tag
   historyPressed: null, // { name, at }: the inspector field that had the focus when the pointer went down on Undo or Redo
   inspecting: null, // { key, path, tag, props, host }: what the inspector's rows are for
-  refreshes: 0, // each refresh's number: one that a later refresh overtook does nothing
 };
 
 /** The inspector, once <builder-app> has rendered it. */
 const inspector = () => app.querySelector('builder-inspector');
-const previewHost = () => app.querySelector('#preview-host');
-
-/**
- * A file's import specifiers: a `.zb`'s `<script>` blocks, or a whole `.js` module. Comments and
- * strings aren't imports (src/core/imports.js). A JSX component's imports are its own business.
- */
-const importsOf = (key, text) => (isJsx(key) ? [] : /\.zb$/.test(key) ? zbImports(text) : importSpecifiers(text)).map((found) => found.spec);
-/** A component the specifier names (`./x.zb`, `pkg/x.zb.tsx`). */
-const isComponentSpec = (spec) => /\.zb(?:\.[jt]sx)?$/.test(spec);
-/** A relative script module (`./words.js`, `../lib/x.mjs`). */
-const isScriptSpec = (spec) => /^\.{1,2}\//.test(spec) && /\.m?js$/.test(spec);
-
-/** The `.js` and `.mjs` files the components import, followed transitively, by key. */
-async function scriptsFor(files) {
-  const extras = {};
-  const visit = async (from, text) => {
-    for (const spec of importsOf(from, text).filter(isScriptSpec)) {
-      const key = resolveKey(from, spec);
-      if (key in extras || ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files)) continue;
-      // A package's own script is beside it in node_modules; the folder's file of the same path
-      // is another file.
-      // Read from the store each time, not the workspace's held copy: the Builder never edits a
-      // script, so another editor's change to it must show in the next preview.
-      const text = isPackageKey(key) ? await packageScript(key) : await state.workspace.store.read(key).catch(() => null);
-      if (text === null) continue; // compilePreview reports it as a missing import
-      extras[key] = text;
-      await visit(key, text);
-    }
-  };
-  for (const [key, text] of Object.entries(files)) await visit(key, text);
-  return extras;
-}
+// The preview goes in the Design pane, or in the Workbench's Preview tab when Code is shown.
+const previewHost = () => app.querySelector(state.view === 'code' ? '#code-preview-host' : '#preview-host');
 
 /** A byte-order mark (U+FEFF), which the compiler doesn't accept at the start of a file. */
 const BOM = String.fromCharCode(0xfeff);
@@ -85,75 +61,15 @@ const BOM = String.fromCharCode(0xfeff);
 const isPackageKey = (key) => !key.startsWith('/');
 
 /**
- * A package's file, read for the preview only (never listed, edited or synced): from the opened
- * folder's own `node_modules` first, as the project would build it; for Zubra UI, from the
- * Builder's own copy when the folder has none installed. `null` if neither has it.
+ * Component `key` and every component it imports, as the person sees them (src/core/sources.js:
+ * drafts, the folder's node_modules, the Builder's Zubra UI, files added since). What it noticed
+ * on the way (a package taken from the Builder's copy) goes to the status line.
  */
-async function packageFile(key) {
-  state.packages ??= new Map();
-  const id = `${state.mode}:${key}`;
-  if (state.packages.has(id)) return state.packages.get(id);
-  let text = null;
-  if (state.mode === 'folder') {
-    try { text = await state.workspace.store.read(`/node_modules/${key}`); } catch { /* not installed there */ }
-  }
-  const library = /^zubra-ui\/(components\/[^/]+\.zb)$/.exec(key);
-  if (text === null && library) {
-    text = librarySources[`/${library[1]}`] ?? null;
-    if (text !== null && state.mode === 'folder') status(`${key} isn't in this folder's node_modules: the preview uses the Builder's Zubra UI (${libraryCommit}).`);
-  }
-  state.packages.set(id, text);
-  return text;
-}
-
-/** A script beside a package's component (`mypkg/helper.js`): from the folder's node_modules only. */
-async function packageScript(key) {
-  if (state.mode !== 'folder') return null;
-  try { return await state.workspace.store.read(`/node_modules/${key}`); } catch { return null; }
-}
-
-/** Whether `key`, a component file not in the list, has been added to the folder; if so, list it. */
-async function added(key) {
-  if (state.mode !== 'folder' || !COMPONENT_FILE.test(key)) return false;
-  try {
-    await state.workspace.store.read(key);
-  } catch {
-    return false;
-  }
-  state.keys = [...new Set([...state.keys, key])].sort();
-  app.files = treeOf(state.keys);
-  return true;
-}
-
-/** The entry and every component it imports, by key: the workspace's files, and packages' components. */
-async function closure(entry) {
-  const files = {};
-  const known = new Set(state.keys);
-  const visit = async (key) => {
-    if (key in files) return;
-    if (isPackageKey(key)) {
-      const text = await packageFile(key);
-      if (text === null) return; // compilePreview reports the import
-      files[key] = text;
-    } else {
-      // An import of a file the Builder hasn't listed: one added since the folder was opened, if
-      // it is there now (it joins the list and the tree).
-      if (!known.has(key) && !(await added(key))) return;
-      try {
-        files[key] = await state.workspace.read(key);
-      } catch (error) {
-        // An import that can't be read (not UTF-8): compilePreview reports the import. The entry
-        // itself, or a file that is gone, goes to the caller.
-        if (key === entry || error?.name === 'NotFoundError') throw error;
-        return;
-      }
-    }
-    for (const spec of importsOf(key, files[key]).filter(isComponentSpec)) await visit(spec.startsWith('.') ? resolveKey(key, spec) : spec);
-  };
-  await visit(entry);
+async function closure(key) {
+  const files = await state.sources.closure(key);
+  for (const note of state.sources.takeNotes()) status(note);
   return files;
 }
-
 function manifestOf(key, files) {
   if (!(key in files)) return null;
   const id = JSON.stringify([key, files[key]]);
@@ -172,159 +88,48 @@ function syncButtons() {
   app.library = state.mode === 'library';
 }
 
+/**
+ * Make the preview right for the opened file as it is now (src/preview/session.js: drafts, disk
+ * changes, a folder listed again, every staleness and safety rule), then the inspector.
+ */
+async function refresh() {
+  if (!state.entry) return syncButtons();
+  const result = await state.previewer.show({ entry: state.entry, workspace: state.workspace, sources: state.sources, host: previewHost(), variants: state.variants });
+  syncButtons();
+  if (result.kind === 'overtaken') return;
+  app.problems = result.problems ?? '';
+  state.built = result.files ? { entry: state.entry, files: result.files } : null;
+  if (result.kind !== 'error') await showSelection();
+}
+
+/** Nothing open in the preview: `heading`, and why. */
 function placeholder(heading, text) {
-  const note = document.createElement('empty-state');
-  note.heading = heading;
-  note.textContent = text;
-  previewHost().replaceChildren(note);
+  state.built = null;
+  state.previewer.show({ entry: null, host: previewHost(), empty: { heading, text } });
 }
 
 /**
- * Compile the entry and what it imports, and put it in a fresh sandboxed iframe. A file deleted or
- * renamed outside the Builder meanwhile: the folder is listed again, and the preview built from
- * what is there.
+ * A pick in the preview (a click while picking). The preview isn't being used then (the bridge
+ * takes every click), so the Builder takes the keyboard focus back: Ctrl+Z after a click is the
+ * Builder's. The preview can never ask for an undo itself: it runs the project's code.
  */
-async function refresh() {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await render();
-    } catch (error) {
-      if (error?.name === 'NotFoundError' && state.mode === 'folder' && attempt === 0) {
-        await rescan();
-        continue;
-      }
-      state.preview = null;
-      placeholder('No preview', `The Builder couldn't build the preview of ${state.entry}: ${unreadable(error)}`);
-      status(`Couldn't preview ${state.entry}: ${unreadable(error)}`, 'danger');
-      syncButtons();
-      return;
-    }
+async function onPick({ path, via, devtools }) {
+  // Typing in an inspector field not yet committed belongs to the tag it was typed for: leave the
+  // field first, which commits it there (its change fires now, before the selection moves).
+  if (focusInInspector()) {
+    let field = document.activeElement;
+    while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    field?.blur?.();
   }
-}
-
-async function render() {
-  if (!state.entry) return syncButtons();
-  const entry = state.entry;
-  const workspace = state.workspace;
-  // Reads take time (a folder is on disk): when another file was opened, or another refresh
-  // started, in the meantime, that refresh shows what is current and this one stops.
-  const number = ++state.refreshes;
-  const overtaken = () => number !== state.refreshes || state.entry !== entry || state.workspace !== workspace;
-  // Files another editor changed since the Builder read them: take their text as it is now.
-  let gone = false;
-  for (const key of Object.keys(await closure(entry))) {
-    if (isPackageKey(key)) continue;
-    const changed = await workspace.sync(key);
-    if (changed === 'gone') gone = true;
-    else if (changed) status(`${key} changed outside the Builder; it's shown as it is now.`);
-  }
-  if (gone) {
-    await rescan();
-    if (state.entry !== entry) return syncButtons();
-  }
-  syncButtons();
-  const files = await closure(entry);
-  const extras = await scriptsFor(files);
-  if (overtaken()) return;
-  const compiled = compilePreview(state.compiler, files, entry, extras);
-  app.problems = compiled.ok ? '' : compiled.diagnostics.map((d) => `${d.file ?? ''}:${d.line}:${d.column} ${d.code} ${d.message}`).join('\n');
-  if (!compiled.ok) {
-    // Never leave the previous file's preview up under this one.
-    state.preview = null;
-    const bom = files[entry].startsWith(BOM) ? ' It starts with a byte-order mark, which the compiler doesn\'t accept: save it as UTF-8 without one.' : '';
-    const props = manifestOf(entry, files) ? ' Its props can still be edited.' : ' Edit it in your editor; the Builder previews it once it compiles.';
-    placeholder('No preview', `${entry} doesn't compile as it is; the problems are above.${bom}${props}`);
-    return showSelection();
-  }
-  const doc = scan(files[entry]);
-  const origin = location.origin;
-  const channel = crypto.randomUUID();
-  const absolute = (map) => Object.fromEntries(Object.entries(map).map(([spec, url]) => [spec, origin + url]));
-  const srcdoc = previewDocument({
-    modules: previewModules(state.compiler, compiled.modules),
-    locals: compiled.locals,
-    instance: { ...instanceFor(doc, demos[doc.host?.name]), variants: state.variants ? variantsOf(propsOf(manifestOf(entry, files))) : null },
-    assets: { origin, runtime: absolute(previewImports.runtime), styles: [`${origin}/__preview/theme/default.css`, `${origin}/__preview/demo.css`], imports: absolute(previewImports.vendor) },
-    channel,
-  });
-  const frame = document.createElement('iframe');
-  // Scripts only: no allow-same-origin, so the preview runs at an opaque origin and reaches the
-  // Builder by postMessage alone (plan/decisions/0001, decision 5).
-  frame.setAttribute('sandbox', 'allow-scripts');
-  frame.setAttribute('title', `Preview of ${entry}`);
-  frame.id = 'preview';
-  frame.srcdoc = srcdoc;
-  const preview = { entry, frame, channel, keys: compiled.keys, ready: false, files, loads: 0 };
-  // A second load means the preview navigated away from the document the Builder wrote (and its
-  // Content Security Policy): stop listening to it.
-  frame.addEventListener('load', () => {
-    preview.loads++;
-    if (preview.loads > 1 && state.preview === preview) {
-      state.preview = null;
-      delete frame.dataset.ready;
-      status('The preview left the page the Builder made for it, so the Builder stopped listening to it. Edit or reopen the file to preview it again.', 'danger');
-    }
-  });
-  state.preview = preview;
-  previewHost().replaceChildren(frame);
+  // A pick from the keyboard (Enter or Space on a control in the preview) keeps the user's place.
+  // A pointer pick takes the focus to the preview's frame, from wherever it was: Escape and the
+  // arrow keys then act on the selection, not on the control that last had the focus.
+  if (via !== 'keyboard') previewHost().focus({ preventScroll: true });
+  if (!path) return;
+  state.selection = { path };
+  state.errors = {};
+  state.devtools = devtools;
   await showSelection();
-}
-
-function post(message) {
-  state.preview?.frame.contentWindow?.postMessage(message, '*');
-}
-
-/** Messages from the preview: only from its own window, on its channel, in the shapes we know. */
-addEventListener('message', async (event) => {
-  const preview = state.preview;
-  if (!preview || event.source !== preview.frame.contentWindow) return;
-  const data = event.data;
-  if (typeof data !== 'object' || data === null || data.channel !== preview.channel) return;
-  if (data.zb === 'ready') {
-    preview.ready = true;
-    preview.frame.dataset.ready = '';
-    post({ zb: 'mode', picking: state.picking });
-    highlight();
-  } else if (data.zb === 'error') {
-    status(`The preview reported an error: ${String(data.message).slice(0, 300)}`, 'danger');
-  } else if (data.zb === 'select') {
-    // A click in the preview while picking. The preview isn't being used then (the bridge takes
-    // every click), so the Builder takes the keyboard focus back: Ctrl+Z after a click is the
-    // Builder's. The preview can never ask for an undo itself: it runs the project's code.
-    // Typing in an inspector field not yet committed belongs to the tag it was typed for: leave the
-    // field first, which commits it there (its change fires now, before the selection moves).
-    if (focusInInspector()) {
-      let field = document.activeElement;
-      while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
-      field?.blur?.();
-    }
-    // A pick from the keyboard (Enter or Space on a control in the preview) keeps the user's place.
-    // A pointer pick takes the focus to the preview's frame, from wherever it was: Escape and the
-    // arrow keys then act on the selection, not on the control that last had the focus.
-    if (data.via !== 'keyboard') previewHost().focus({ preventScroll: true });
-    if (preview.entry !== state.entry || !Array.isArray(data.chain) || data.chain.length > 64) return;
-    const marks = data.chain.filter((at) => typeof at === 'string' && /^\d+:\d+$/.test(at)).map((at) => at.split(':').map(Number));
-    // The innermost mark in the opened file: a tag written in that file. (Marks from other files
-    // are the insides of the components it uses.)
-    const mark = marks.find(([file]) => file === 0);
-    // Marks are offsets in the text this preview was built from. A click on no mark of the
-    // opened file (the stage around the component) selects the component itself.
-    const doc = scan(preview.files[preview.entry]);
-    const element = mark ? doc.elements.find((e) => e.start === mark[1]) : doc.host;
-    if (!element) return;
-    state.selection = { path: pathOf(doc, element) };
-    state.errors = {};
-    const devtools = data.devtools && typeof data.devtools === 'object' ? data.devtools : null;
-    state.devtools = devtools?.component ? { tag: String(devtools.component.tag), file: String(devtools.component.file), line: Number(devtools.component.at?.line) || null } : null;
-    await showSelection();
-  }
-});
-
-function highlight() {
-  if (!state.preview?.ready || !state.selection) return;
-  const doc = scan(state.workspace.files.get(state.entry));
-  const element = elementAtPath(doc, state.selection.path);
-  post({ zb: 'highlight', at: element ? `0:${element.start}` : null });
 }
 
 /**
@@ -384,7 +189,7 @@ async function showSelection() {
   if (!state.entry || !view) return;
   const text = await state.workspace.read(state.entry);
   const doc = scan(text);
-  const files = state.preview?.entry === state.entry ? state.preview.files : await closure(state.entry);
+  const files = state.built?.entry === state.entry ? state.built.files : await closure(state.entry);
   // How to use the opened component, whatever is selected in it: with its required props.
   const required = doc.host ? propsOf(manifestOf(state.entry, files)).filter((prop) => bindingOf(doc, doc.host, prop, { host: true }).current?.kind === 'none') : [];
   const usage = usageOf({ key: state.entry, tag: doc.host?.name, library: state.mode === 'library', required });
@@ -404,7 +209,7 @@ async function showSelection() {
   const trail = chain.slice(0, doc.host && chain.includes(doc.host) ? chain.indexOf(doc.host) + 1 : 1).reverse()
     .map((tag) => ({ id: pathOf(doc, tag).join('.'), path: pathOf(doc, tag), label: `<${tag.name}>`, current: tag === element }));
   Object.assign(view, { heading: `<${element.name}>`, location: `${state.entry}:${line}:${column}${devtools}`, file: state.entry, line, tag: element.name, trail });
-  highlight();
+  state.previewer.tell({ selection: state.selection.path });
   const host = element === doc.host;
   let key = host ? state.entry : null;
   if (!host) {
@@ -572,6 +377,7 @@ async function history(direction) {
     } else status(`Couldn't ${direction}: ${error.message}`, 'danger');
   }
   await refresh();
+  if (state.view === 'code') await showCode();
   // A button disabled under the focus drops it to the page: keep it on the history buttons.
   if (from) {
     await new Promise(requestAnimationFrame);
@@ -593,9 +399,14 @@ const redo = () => history('redo');
 async function openLibrary(name) {
   const key = `/components/${name}.zb`;
   if (!(key in librarySources)) throw new Error(`no Zubra UI component ${name}`);
-  state.library ??= new Workspace({ compiler: state.compiler, store: memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` }), verify: verifyEdit });
+  if (!state.library) {
+    const store = memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` });
+    state.library = new Workspace({ compiler: state.compiler, store, verify: verifyEdit });
+    state.librarySources = createSources({ workspace: state.library, store, keys: Object.keys(librarySources), folder: false, library: { sources: librarySources, commit: libraryCommit } });
+  }
   if (state.workspace !== state.library) {
     state.workspace = state.library;
+    state.sources = state.librarySources;
     state.keys = await state.workspace.keys();
     state.mode = 'library';
     app.files = [];
@@ -607,27 +418,21 @@ async function openLibrary(name) {
 }
 
 /** Before an edit is written: it may add no compile error (src/app/commit.js `verifier`). */
-const verifyEdit = (key, before, after) => verifier(state.compiler, closure, importersOf)(key, before, after);
-
-/** The workspace's component files that use `key`, directly or through others. */
-async function importersOf(key) {
-  const keys = state.mode === 'library' ? Object.keys(librarySources) : state.keys;
-  const texts = {};
-  for (const k of keys) {
-    if (!/\.zb$/.test(k)) continue;
-    try { texts[k] = await state.workspace.read(k); } catch { /* unreadable: not checked */ }
-  }
-  return importersIn(texts, key, resolveKey);
-}
+const verifyEdit = (key, before, after) => verifier(state.compiler, closure, (k) => state.sources.importers(k))(key, before, after);
 
 /** Whether the in-memory Zubra UI copy holds an edit (one not undone). */
-const libraryChanged = () => Boolean(state.library) && [...state.library.files].some(([key, text]) => text !== librarySources[key]);
+const libraryChanged = () => Boolean(state.library) && Object.keys(librarySources).some((key) => state.library.held(key) !== undefined && state.library.held(key) !== librarySources[key]);
 
 /** Open a folder: any FileSystemDirectoryHandle (from showDirectoryPicker, or the tests'). */
 async function openDirectory(handle) {
-  state.workspace = new Workspace({ compiler: state.compiler, store: directoryStore(handle), verify: verifyEdit });
-  state.packages = new Map(); // packages are read from each folder's own node_modules
+  const store = directoryStore(handle);
+  state.workspace = new Workspace({ compiler: state.compiler, store, verify: verifyEdit });
   state.keys = await state.workspace.keys();
+  // The folder's files as the person sees them; packages from its own node_modules.
+  state.sources = createSources({
+    workspace: state.workspace, store, keys: state.keys, folder: true, library: { sources: librarySources, commit: libraryCommit },
+    onAdded: () => { state.keys = state.sources.keys(); app.files = treeOf(state.keys); },
+  });
   state.mode = 'folder';
   app.heading = handle.name;
   app.opened = true;
@@ -649,7 +454,7 @@ async function firstFile(keys) {
     let text;
     try { text = await state.workspace.read(key); } catch { continue; } // opening it says why
     readable.push(key);
-    for (const spec of importsOf(key, text).filter(isComponentSpec)) if (spec.startsWith('.')) imported.add(resolveKey(key, spec));
+    for (const { spec } of zbImports(text)) if (spec.startsWith('.') && /\.zb(?:\.[jt]sx)?$/.test(spec)) imported.add(resolveKey(key, spec));
   }
   return readable.find((key) => !imported.has(key)) ?? readable[0] ?? keys[0];
 }
@@ -698,6 +503,7 @@ async function openFile(key) {
   const doc = scan(text);
   if (doc.host) state.selection = { path: pathOf(doc, doc.host) };
   await refresh();
+  if (state.view === 'code') await showCode();
 }
 
 /** Why a file can't be read, in words. */
@@ -723,13 +529,13 @@ async function selectHost() {
 async function rescan() {
   if (state.mode !== 'folder') return;
   state.keys = await state.workspace.keys();
+  state.sources.relist(state.keys);
   app.files = treeOf(state.keys);
   if (state.entry && !state.keys.includes(state.entry)) {
     status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
     state.entry = null;
     state.selection = null;
     state.inspecting = null;
-    state.preview = null;
     app.current = '';
     app.problems = '';
     placeholder('File gone', 'The file that was open is no longer in the folder. Pick another one.');
@@ -790,13 +596,174 @@ function renderMap() {
   if (view && state.map) Object.assign(view, mapViewOf(state.map, state.mapSelected));
 }
 
-/** Map or Design. The map is read when it is first shown, and again after the app changed. */
+/**
+ * Map, Design or Code. The map is read when it is first shown, and again after the app changed.
+ * Leaving Code saves what was typed (one undo step), so the other views show the file as it is.
+ */
 async function setView(view) {
-  if (view !== 'map' && view !== 'design') return;
-  if (view === 'map' && !app.opened) return;
+  if (view !== 'map' && view !== 'design' && view !== 'code') return;
+  if ((view === 'map' || view === 'code') && !app.opened) return;
+  if (state.view === 'code' && view !== 'code') await saveDrafts('Saved what you typed before leaving the code.');
+  const before = state.view ?? 'design';
   state.view = view;
   app.view = view;
   if (view === 'map' && (!state.map || state.mapFor !== state.workspace || state.mapStale)) await buildMap();
+  // The preview moves with the view: it is drawn again in the pane now shown.
+  if ((view === 'code') !== (before === 'code') && view !== 'map') await refresh();
+  if (view === 'code') await showCode();
+}
+
+// ---- The Workbench: write the code, see it run, see what it becomes ---------------------------
+
+state.codeTab = 'explain';
+let editor = null;
+let viewer = null;
+let codeTimer = null;
+let codeOutputs = [];
+
+const codeView = () => app.querySelector('builder-code');
+
+/** Put the open file in the editor (its draft, if there is one) and show what it makes. */
+async function showCode() {
+  const view = codeView();
+  if (!view) return;
+  editor ??= createEditor(view.querySelector('#code-host'), { onChange: codeChanged, onSave: () => saveCode() });
+  viewer ??= createViewer(view.querySelector('#output-host'));
+  Object.assign(view, {
+    files: app.files, expanded: app.expanded, current: state.entry ?? '',
+    canCreate: state.mode === 'folder' || state.mode === 'library',
+    folder: newFileFolder(),
+  });
+  if (!state.entry) {
+    Object.assign(view, { file: '', dirty: false, notes: [], tabs: [], problems: [], about: 'Open a file to edit its code.' });
+    return;
+  }
+  editor.set(await state.sources.text(state.entry));
+  await renderCode();
+}
+
+/** The person typed: keep it as a draft, and show what it makes a moment after they stop. */
+function codeChanged(text) {
+  if (!state.entry) return;
+  state.sources.draft(state.entry, text);
+  codeView().dirty = state.sources.drafts().includes(state.entry);
+  clearTimeout(codeTimer);
+  codeTimer = setTimeout(async () => {
+    await renderCode();
+    // The preview is drawn while its tab shows (an iframe in a hidden pane isn't).
+    if (state.codeTab === 'preview') await refresh();
+  }, 300);
+}
+
+/**
+ * Compile the open file (its draft) every way the compiler can, and say what each part does
+ * (src/core/outputs.js, src/core/explain.js).
+ */
+async function renderCode() {
+  const view = codeView();
+  if (!view || !state.entry || isJsx(state.entry)) return;
+  const key = state.entry;
+  const files = await closure(key);
+  const text = files[key] ?? '';
+  codeOutputs = outputsOf(state.compiler, key, files);
+  let info = null;
+  try { info = JSON.parse(codeOutputs.find((o) => o.id === 'interface')?.text || 'null'); } catch { info = null; }
+  const failed = codeOutputs.find((o) => o.id === 'js' && !o.ok) ?? codeOutputs.find((o) => !o.ok && !o.note);
+  const problems = (failed?.problems ?? []).map((p, i) => ({ id: `${i}`, text: `${p.line ? `Line ${p.line}: ` : ''}${p.message}${p.code ? ` (${p.code})` : ''}`, ...p }));
+  editor.problems(failed?.problems ?? []);
+  const tabs = [
+    { id: 'explain', label: 'Explain' },
+    { id: 'preview', label: 'Preview' },
+    ...codeOutputs.map((o) => ({ id: o.id, label: o.label, failed: !o.ok && !o.note })),
+  ];
+  if (!tabs.some((t) => t.id === state.codeTab)) state.codeTab = 'explain';
+  Object.assign(view, { file: key, dirty: state.sources.drafts().includes(key), notes: explain(text, { interface: info }), tabs, tab: state.codeTab, problems });
+  showTab();
+}
+
+/** The picked tab: its words, and for an output, its text. */
+function showTab() {
+  const view = codeView();
+  const tab = state.codeTab;
+  view.tab = tab;
+  if (tab === 'explain') view.about = 'What each part of this file does, in JavaScript terms. Pick one to see it in the code.';
+  else if (tab === 'preview') view.about = 'The component running, from the code as it is in the editor (saved or not). Click in it to pick an element; Design edits its props.';
+  else {
+    const output = codeOutputs.find((o) => o.id === tab);
+    if (!output) return;
+    view.about = `${output.about}${output.note ? ` ${output.note}` : ''}`;
+    viewer.show(output.ok ? output.text : output.note ?? output.problems.map((p) => `${p.line ? `line ${p.line}: ` : ''}${p.message}`).join('\n'), output.ok ? output.language : 'html');
+  }
+}
+
+/** Save the open file's draft: one undo step. Returns whether something was written. */
+async function saveCode() {
+  const key = state.entry;
+  if (!key || !state.sources.drafts().includes(key)) return false;
+  const text = await state.sources.text(key);
+  try {
+    const result = await state.workspace.replace(key, text, 'code');
+    state.sources.draft(key, null);
+    state.mapStale = true;
+    syncButtons();
+    if (codeView()) codeView().dirty = false;
+    status(result.changed ? `Saved ${key}.` : 'No change.', 'success');
+    return result.changed;
+  } catch (error) {
+    if (error instanceof Conflict) status(`${error.message}. Your text is still in the editor: copy it, then reopen the file.`, 'danger');
+    else status(`Not saved: ${error.message}`, 'danger');
+    return false;
+  }
+}
+
+/** Save every draft (before leaving the code, or opening another file). */
+async function saveDrafts(note) {
+  const keys = state.sources?.drafts() ?? [];
+  if (!keys.length) return;
+  for (const key of keys) {
+    const text = await state.sources.text(key);
+    try {
+      await state.workspace.replace(key, text, 'code');
+      state.sources.draft(key, null);
+    } catch (error) {
+      status(`${key} wasn't saved: ${error.message}`, 'danger');
+      return;
+    }
+  }
+  state.mapStale = true;
+  syncButtons();
+  status(note);
+}
+
+/** Where a new file goes: beside the open file, else the app's components folder. */
+function newFileFolder() {
+  if (state.entry) return state.entry.split('/').slice(0, -1).join('/') || '/';
+  return state.map?.componentsRoot?.key ?? '/';
+}
+
+/** The New form: make a component, page or frame (src/core/scaffold.js), then open it. */
+async function createFile({ kind, name, address, props, folder } = {}) {
+  const tag = String(name ?? '').trim();
+  const parsed = String(props ?? '').split(',').map((part) => part.trim()).filter(Boolean).map((part) => {
+    const [propName, propKind = 'text'] = part.split(':').map((s) => s.trim());
+    return { name: propName, kind: propKind };
+  });
+  const made = componentFile({ tag, props: parsed, slot: kind === 'component', route: kind === 'page' ? String(address ?? '').trim() : '', layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '' });
+  if (!made.ok) { status(made.error, 'danger'); return; }
+  const key = `${folder === '/' ? '' : folder}/${tag}.zb`;
+  try {
+    await saveDrafts('Saved what you typed before making the new file.');
+    await state.workspace.create(key, made.text, `new ${tag}`);
+  } catch (error) {
+    status(error instanceof Conflict ? `${key} already exists: pick another name.` : `Couldn't make ${key}: ${error.message}`, 'danger');
+    return;
+  }
+  state.keys = [...new Set([...state.keys, key])].sort();
+  state.sources.relist(state.keys);
+  if (state.mode === 'folder') app.files = treeOf(state.keys);
+  state.mapStale = true;
+  status(`Made ${key}. It's yours: edit it here.`, 'success');
+  await openFile(key);
 }
 
 function wire() {
@@ -830,7 +797,7 @@ function wire() {
   app.addEventListener('saveas', () => saveAs().catch((error) => error.name !== 'AbortError' && status(error.message, 'danger')));
   app.addEventListener('pickingchange', (event) => {
     state.picking = Boolean(event.detail);
-    post({ zb: 'mode', picking: state.picking });
+    state.previewer.tell({ picking: state.picking });
   });
   app.addEventListener('viewchange', (event) => setView(event.detail));
   app.addEventListener('pageselect', (event) => { state.mapSelected = event.detail; renderMap(); });
@@ -841,6 +808,15 @@ function wire() {
     if (event.detail !== state.entry) await openFile(event.detail);
   });
   app.addEventListener('refresh', () => buildMap());
+  app.addEventListener('save', () => saveCode());
+  app.addEventListener('tabchange', async (event) => {
+    if (typeof event.detail !== 'string') return;
+    state.codeTab = event.detail;
+    showTab();
+    if (event.detail === 'preview') await refresh();
+  });
+  app.addEventListener('notepick', (event) => { if (Number.isInteger(event.detail)) editor?.goTo(event.detail); });
+  app.addEventListener('create', (event) => createFile(event.detail));
   app.addEventListener('variantschange', (event) => {
     state.variants = Boolean(event.detail);
     app.variants = state.variants;
@@ -880,6 +856,19 @@ function wire() {
 window.zubraBuilder = {
   ready: (async () => {
     state.compiler = await loadCompiler();
+    const origin = location.origin;
+    const absolute = (map) => Object.fromEntries(Object.entries(map).map(([spec, url]) => [spec, origin + url]));
+    state.previewer = createPreview({
+      compiler: state.compiler,
+      frames: iframeFrames(window),
+      assets: { origin, runtime: absolute(previewImports.runtime), styles: [`${origin}/__preview/theme/default.css`, `${origin}/__preview/demo.css`], imports: absolute(previewImports.vendor) },
+      demos,
+      manifestOf,
+      // A file gone: the folder is listed again (a Zubra UI copy is in memory: nothing to list).
+      relist: () => rescan(),
+      onPick,
+      onNote: ({ text, tone }) => status(text, tone),
+    });
     await customElements.whenDefined('builder-app');
     await customElements.whenDefined('builder-inspector');
     wire();
