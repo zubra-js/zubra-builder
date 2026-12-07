@@ -335,3 +335,42 @@ test('the helper\'s own exit, however it comes, stops what it started', async ()
     await at.done();
   }
 });
+
+test('an app that says where its records are runs on a copy of them: its writes never reach them, and the copy goes when it stops', async () => {
+  const { mkdirSync, existsSync } = await import('node:fs');
+  const app = "import { createServer } from 'node:http';\nimport { readFileSync, writeFileSync } from 'node:fs';\nimport { join } from 'node:path';\nconst file = join(process.env.DATA_DIR, 'messages.json');\nconst list = JSON.parse(readFileSync(file, 'utf8'));\nlist.push({ id: 'written by the app' });\nwriteFileSync(file, JSON.stringify(list));\nconsole.log('data ' + process.env.DATA_DIR + ' ' + list.length);\ncreateServer((q, s) => s.end('ok')).listen(Number(process.env.PORT), process.env.HOST);\n";
+  const at = await another({ 'package.json': JSON.stringify({ scripts: { start: 'node app.js' }, zubra: { data: 'DATA_DIR' } }), 'app.js': app });
+  try {
+    mkdirSync(join(at.dir, 'data'));
+    const real = JSON.stringify([{ id: 'real' }]);
+    writeFileSync(join(at.dir, 'data', 'messages.json'), real);
+    // Data outside the folder it declares (a .db file at its top): still not started.
+    writeFileSync(join(at.dir, 'shop.db'), '');
+    const outside = (await at.call('/hello', { fingerprint: at.print() })).json.actions.find((a) => a.id === 'start');
+    assert.deepEqual([outside.copy, /a data file, shop\.db/.test(outside.blocked)], [false, true]);
+    rmSync(join(at.dir, 'shop.db'));
+    const listed = (await at.call('/hello', { fingerprint: at.print() })).json.actions.find((a) => a.id === 'start');
+    assert.deepEqual([listed.blocked, listed.copy], [null, true]);
+    const { json } = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    let out;
+    for (let i = 0; i < 100; i++) {
+      out = (await at.call('/output', { run: json.run, since: 0 })).json;
+      if (out.state === 'ready' || out.state === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(out.state, 'ready', out.lines.join('\n'));
+    const [, copy, count] = out.lines.find((line) => line.startsWith('data ')).split(' ');
+    assert.equal(count, '2', 'the copy had the real records, and the app added one');
+    assert.notEqual(copy, join(at.dir, 'data'));
+    assert.equal(readFileSync(join(at.dir, 'data', 'messages.json'), 'utf8'), real, 'the real records are as they were');
+    await at.call('/stop', { run: json.run });
+    for (let i = 0; i < 50 && existsSync(copy); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(existsSync(copy), false, 'the copy is gone');
+    // Data kept elsewhere (a database package): still not started.
+    writeFileSync(join(at.dir, 'package.json'), JSON.stringify({ scripts: { start: 'node app.js' }, zubra: { data: 'DATA_DIR' }, dependencies: { pg: '8' } }));
+    const blocked = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    assert.match(blocked.json.error, /keeps data \(pg\) somewhere the helper can't copy/);
+  } finally {
+    await at.done();
+  }
+});

@@ -25,6 +25,8 @@
   let address = ''
   let props = ''
   let fields = ''
+  let keep = ''
+  let shows = ''
   let link = true
   let uses = []
   const kinds = [
@@ -34,7 +36,7 @@
     { value: 'form', label: 'A form (sends what was typed to the server)' },
   ]
   function send() {
-    emit('create', { kind, name, address, props, fields, folder: kind === 'component' || kind === 'form' ? folder : pagesFolder, link: kind === 'page' && canLink && link, uses: kind === 'frame' || kind === 'form' ? [] : uses })
+    emit('create', { kind, name, address, props, fields, keep: kind === 'form' ? keep : '', shows: kind === 'page' && records.some((r) => r.value === shows) ? shows : '', folder: kind === 'component' || kind === 'form' ? folder : pagesFolder, link: kind === 'page' && canLink && link, uses: kind === 'frame' || kind === 'form' ? [] : uses })
   }
 </script>
 <style>
@@ -67,7 +69,7 @@
   .wb-problems { margin: 0.5rem 0.75rem; }
   .wb-problems ul { margin: 0; padding-inline-start: 1rem; font-size: 0.82rem; }
 </style>
-<builder-code file="" dirty={false} folder="" pages-folder="" can-create={false} creating={false} can-link={false} frame="" blocks={[]} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
+<builder-code file="" dirty={false} folder="" pages-folder="" can-create={false} creating={false} can-link={false} frame="" blocks={[]} records={[]} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
   <nav class="wb-files" aria-label="Files">
     <tree-view zb-if={files.length > 0} id="code-files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('codeopen', event.detail)}></tree-view>
   </nav>
@@ -83,6 +85,8 @@
       <text-field id="new-name" required label="Its tag name" description="Lower case with a dash, like order-card: the HTML tag you will write to use it." value={name} oninput={(event) => (name = event.target.value)}></text-field>
       <text-field zb-if={kind === 'page' || kind === 'frame'} id="new-address" required={kind === 'page'} label={kind === 'page' ? 'Its address' : 'The addresses it wraps'} description={kind === 'page' ? 'Like /orders or /orders/:id (:id is a part of the address the page reads).' : 'Like / (every page) or /shop (pages under /shop).'} value={address} oninput={(event) => (address = event.target.value)}></text-field>
       <text-field zb-if={kind === 'form'} id="new-fields" required label="Its fields" description="What people fill in: name: kind, separated by commas; a ? after the name makes it optional. Kinds: text, email, number, long text, yes/no. Like: name, email: email, phone?: text, message: long text" value={fields} oninput={(event) => (fields = event.target.value)}></text-field>
+      <text-field zb-if={kind === 'form'} id="new-keep" label="Keep what is sent, as records named" description="Like messages: each send is added to records/messages.js's list (kept in data/messages.json), for a page to show. Leave it empty to keep nothing." value={keep} oninput={(event) => (keep = event.target.value)}></text-field>
+      <select-field zb-if={kind === 'page' && records.length > 0} id="new-shows" label="It shows records (optional)" options={[{ value: '', label: 'None' }, ...records]} value={shows} onvaluechange={(event) => (shows = event.detail)}></select-field>
       <text-field zb-if={kind !== 'form'} id="new-props" label="Its props" description="Inputs, like function parameters: name: kind, separated by commas. Kinds: text, number, yes/no, list. Like: title: text, total: number" value={props} oninput={(event) => (props = event.target.value)}></text-field>
       <fieldset zb-if={blocks.length > 0 && kind !== 'frame' && kind !== 'form'} id="new-uses" class="wb-uses">
         <legend>It uses (optional)</legend>

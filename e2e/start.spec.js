@@ -37,7 +37,7 @@ test('an empty folder starts an app: its name and pages, every file it will writ
   await second.locator('.st-title input').fill('Our menu');
   // The address follows the name until it is typed.
   await expect(second.locator('.st-address input')).toHaveValue('/our-menu');
-  await expect(page.locator('#start-files [data-file]')).toHaveCount(8);
+  await expect(page.locator('#start-files [data-file]')).toHaveCount(9);
   await expect(page.locator('#status')).toBeVisible();
   await page.locator('#start-make button').click();
   // Written, all of it, and the Map reads it as an app with its own server.
@@ -60,7 +60,7 @@ test('an empty folder starts an app: its name and pages, every file it will writ
   expect(await there(page, 'package.json')).toBe('gone');
   await expect.poll(async () => (await builderState(page)).view).toBe('start');
   await expect(page.locator('#start-name input')).toHaveValue('Corner Bakery');
-  await expect(page.locator('#status')).toContainText('Undid new app Corner Bakery (8 files)');
+  await expect(page.locator('#status')).toContainText('Undid new app Corner Bakery (9 files)');
   // One redo: all of it again, and the Map.
   await page.locator('#redo').click();
   await expect.poll(() => there(page, 'components/our-menu-page.zb')).toBe('file');
@@ -228,4 +228,81 @@ test('New: a form, whose answers go to a function on the server; then a page tha
   expect(contact).toContain('<contact-form said={said}></contact-form>');
   expect(contact).toContain('export async function load({ params, result })');
   expect(await stored(page, 'components/app.zb')).toContain('<a href="/contact"');
+});
+
+test('New: a form that keeps what is sent as records, and a page that shows them', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] }));
+  await page.locator('#view-code button').click();
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('form');
+  await page.locator('#new-name input').fill('contact-form');
+  await page.locator('#new-fields input').fill('name, message: long text');
+  await page.locator('#new-keep input').fill('messages');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-form.zb');
+  // The records module is made with it, in the same change.
+  const records = await stored(page, 'records/messages.js');
+  expect(records).toContain('export const fields = ["name","message"]');
+  expect(await stored(page, 'components/contact-form.zb')).toContain('await messages.add({ name, message })');
+  await expect(page.locator('#status')).toContainText('kept in messages (/records/messages.js, made with it)');
+  // A page that shows them (and has the form).
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('page');
+  await page.locator('#new-name input').fill('messages-page');
+  await page.locator('#new-address input').fill('/messages');
+  await page.locator('#new-shows select').selectOption('/records/messages.js');
+  await page.locator('#new-uses [data-use="/components/contact-form.zb"] input').check();
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/messages-page.zb');
+  const shown = await stored(page, 'components/messages-page.zb');
+  expect(shown).toContain("import * as messages from '../records/messages.js'");
+  expect(shown).toContain('records: await messages.all()');
+  expect(shown).toContain('<contact-form said={said}></contact-form>');
+  // In Design, the page previews (its records empty: load runs on the server).
+  await page.locator('#view-design button').click();
+  await expect(page.frameLocator('#preview').locator('messages-page').getByText('No messages yet.')).toBeVisible();
+  // Two undos: the page and its link; then the form and its records module, together.
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'components/messages-page.zb')).toBe('gone');
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'records/messages.js')).toBe('gone');
+  expect(await there(page, 'components/contact-form.zb')).toBe('gone');
+  // The records folder was the app's before (its README): it stays.
+  expect(await there(page, 'records/README.md')).toBe('file');
+});
+
+test('records in an app that didn\'t say where its data is: it says so in the same change; a second form must send fields the records keep', async ({ page }) => {
+  await openBuilder(page);
+  const files = appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] });
+  // As an app made before records: no "zubra" in package.json, and git keeps data/.
+  const manifest = JSON.parse(files['package.json']);
+  delete manifest.zubra;
+  files['package.json'] = `${JSON.stringify(manifest, null, 2)}\n`;
+  files['.gitignore'] = 'node_modules\n';
+  await openFolder(page, files);
+  await page.locator('#view-code button').click();
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('form');
+  await page.locator('#new-name input').fill('contact-form');
+  await page.locator('#new-fields input').fill('name');
+  await page.locator('#new-keep input').fill('messages');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-form.zb');
+  expect(JSON.parse(await stored(page, 'package.json')).zubra).toEqual({ data: 'DATA_DIR' });
+  expect(await stored(page, '.gitignore')).toBe('node_modules\ndata\n');
+  // Another form, keeping to the same records, with a field they don't keep: refused, nothing made.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('form');
+  await page.locator('#new-name input').fill('rating-form');
+  await page.locator('#new-fields input').fill('name, stars: number');
+  await page.locator('#new-keep input').fill('messages');
+  await page.locator('#new-make button').click();
+  await expect(page.locator('#status')).toContainText('/records/messages.js keeps name, not stars');
+  expect(await there(page, 'components/rating-form.zb')).toBe('gone');
+  // One undo: the form, its records, and what the app says about them.
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'records/messages.js')).toBe('gone');
+  expect(JSON.parse(await stored(page, 'package.json')).zubra).toBeUndefined();
+  expect(await stored(page, '.gitignore')).toBe('node_modules\n');
 });

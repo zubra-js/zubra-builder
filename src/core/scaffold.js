@@ -35,7 +35,9 @@ const kebab = (name) =>name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
  * - `text`: a first paragraph, in plain words.
  * Returns `{ ok: true, text }`, or `{ ok: false, error }` in words.
  */
-export function componentFile({ tag, props = [], slot = false, route = '', layout = '', root = false, uses = [], title = '', text: intro = '' }) {
+export function componentFile({ tag, props = [], slot = false, route = '', layout = '', root = false, uses = [], title = '', text: intro = '', shows = null }) {
+  // A page that shows records: `{ name, path, fields }` (src/core/records.js), read by its load.
+  if (shows && (!route || !validProp(shows.name) || RESERVED.has(shows.name) || ['records', 'title', 'said', 'params', 'result', 'load'].includes(shows.name) || !/^\.{1,2}\/[^'\\\n]+\.js$/.test(shows.path) || !Array.isArray(shows.fields) || !shows.fields.every(validProp))) return { ok: false, error: 'Only a page can show records, from a records module of the app (records/<name>.js).' };
   if (!validTag(tag)) return { ok: false, error: 'A component\'s name is lower case with at least one dash, like order-card: that is what makes it a custom element.' };
   for (const prop of props) {
     if (!validProp(prop.name)) return { ok: false, error: `"${prop.name}" can't be a prop name: start with a lower-case letter, then letters and digits (camelCase).` };
@@ -51,6 +53,7 @@ export function componentFile({ tag, props = [], slot = false, route = '', layou
   if (route) script.push(`  'use route ${route}'`);
   if (layout) script.push(`  'use layout ${layout}${root ? ' root' : ''}'`);
   for (const use of uses) script.push(`  import '${use.path}'`);
+  if (shows) script.push(`  // ${shows.name}: the records this page shows (${shows.path}), read on the server by load.`, `  import * as ${shows.name} from '${shows.path}'`);
   // A page's title: what its load returns on the server, and its prop's default, which is what
   // the Builder's preview shows (it doesn't run load).
   const pageTitle = route ? plainText(title) || tag.replace(/-page$/, '').replace(/-/g, ' ') : '';
@@ -59,19 +62,32 @@ export function componentFile({ tag, props = [], slot = false, route = '', layou
   const forms = route ? uses.filter((use) => use.answers) : [];
   if (route) {
     // A page's data comes from load, on the server: it returns the props (and the address's params).
-    const returned = [`title: '${pageTitle}'`, ...params.map((p) => `${p}: params.${p}`), ...(forms.length ? ['said: result?.value?.error ?? result?.value?.message ?? \'\''] : [])].join(', ');
+    const returned = [`title: '${pageTitle}'`, ...params.map((p) => `${p}: params.${p}`), ...(forms.length ? ['said: result?.value?.error ?? result?.value?.message ?? \'\''] : []), ...(shows ? [`records: await ${shows.name}.all()`] : [])].join(', ');
     script.push('', `  // Runs on the server for each request; what it returns becomes the props.${forms.length ? '\n  // result: what a form on this page answered, after a send without JavaScript (else null).' : ''}`, `  export async function load({ params${forms.length ? ', result' : ''} }) {`, `    return { ${returned} }`, '  }');
   }
   const allProps = [...props];
   if (route && !allProps.some((p) => p.name === 'title')) allProps.unshift({ name: 'title', kind: 'text', start: pageTitle });
   for (const p of params) if (!allProps.some((prop) => prop.name === p)) allProps.push({ name: p, kind: 'text' });
   if (forms.length && !allProps.some((p) => p.name === 'said')) allProps.push({ name: 'said', kind: 'text', hidden: true });
+  if (shows && !allProps.some((p) => p.name === 'records')) allProps.push({ name: 'records', kind: 'list', hidden: true });
   const attrs = allProps.map((prop) => ` ${kebab(prop.name)}=${KINDS[prop.kind].start(prop.start)}`).join('');
   const body = [];
   if (route) body.push('  <h1>{title}</h1>');
   if (plainText(intro)) body.push(`  <p>${plainText(intro)}</p>`);
   for (const prop of allProps) if (!(route && prop.name === 'title') && !prop.hidden) body.push(prop.kind === 'list' ? `  <p>{${prop.name}.length} ${prop.name}</p>` : `  <p>${prop.name}: {${prop.name}}</p>`);
   for (const use of uses) body.push(forms.includes(use) ? `  <${use.tag} said={said}></${use.tag}>` : `  <${use.tag}></${use.tag}>`);
+  if (shows) {
+    // Newest first; each record's fields, the first one in bold.
+    const [first, ...rest] = shows.fields;
+    body.push(
+      `  <p zb-if={records.length === 0}>No ${shows.name} yet.</p>`,
+      '  <ul zb-else>',
+      '    <zb-each items={records.toReversed()} as="record" key={record.id}>',
+      `      <li><strong>{record.${first}}</strong>${rest.map((field) => ` <span>{record.${field}}</span>`).join('')} <small>{record.added.slice(0, 16).replace('T', ' ')}</small></li>`,
+      '    </zb-each>',
+      '  </ul>',
+    );
+  }
   if (slot || layout) body.push('  <zb-slot></zb-slot>');
   if (!body.length) body.push(`  <p>${tag}</p>`);
   const text = [
@@ -109,10 +125,15 @@ const words = (name) => {
  * The text of a new form: a component whose `<form>` posts to a server function (`'use server'`,
  * served by @zubra/actions), which checks what was typed and answers; the form shows the answer.
  * - `tag`: the element's name (`contact-form`);
- * - `fields`: `[{ name, kind, optional }]`, `kind` one of text, email, number, long text, yes/no.
+ * - `fields`: `[{ name, kind, optional }]`, `kind` one of text, email, number, long text, yes/no;
+ * - `keep`: `{ name, path }` to keep what is sent, as records (src/core/records.js): the server
+ *   function adds each send to them.
  * Returns `{ ok: true, text }`, or `{ ok: false, error }` in words.
  */
-export function formFile({ tag, fields = [] }) {
+export function formFile({ tag, fields = [], keep = null }) {
+  if (keep && (!validProp(keep.name) || RESERVED.has(keep.name) || FORM_NAMES.has(keep.name) || !/^\.{1,2}\/[^'\\\n]+\.js$/.test(keep.path))) return { ok: false, error: `"${keep?.name}" can't name the records it keeps: name them like a variable, in the plural (messages, orders).` };
+  if (keep && fields.some((field) => field.name === keep.name)) return { ok: false, error: `"${keep.name}" is a field's name too: name the records another way.` };
+  if (keep && fields.some((field) => field.name === 'id' || field.name === 'added')) return { ok: false, error: 'Every record keeps an "id" and when it was "added": name the field another way.' };
   if (!validTag(tag)) return { ok: false, error: 'A component\'s name is lower case with at least one dash, like contact-form: that is what makes it a custom element.' };
   if (!fields.length) return { ok: false, error: 'A form has at least one field: list them like name, email: email, message: long text.' };
   const seen = new Set();
@@ -141,8 +162,15 @@ export function formFile({ tag, fields = [] }) {
   const labels = fields.map(({ name, kind, optional }) => (FIELDS[kind].check
     ? `    <label class="check">${FIELDS[kind].input(name)} ${words(name)}</label>`
     : `    <label>${words(name)}${optional ? ' (optional)' : ''} ${FIELDS[kind].input(name, !optional)}</label>`));
+  const keeping = keep ? [
+    `  // Where what is sent is kept: ${keep.name}, a list of records (${keep.path}). Only the server`,
+    '  // function uses it, so it never reaches the browser.',
+    `  import * as ${keep.name} from '${keep.path}'`,
+    '',
+  ] : [];
   const text = [
     '<script>',
+    ...keeping,
     '  // What the server answered, shown under the form: `shown` after a send with JavaScript;',
     '  // `said` (a prop) after a send without, which the page holding the form gives it from its load.',
     '  let shown = \'\'',
@@ -153,7 +181,9 @@ export function formFile({ tag, fields = [] }) {
     '    \'use server\'',
     ...reads,
     ...checks,
-    '    // Your code: save it, send it on.',
+    ...(keep
+      ? [`    await ${keep.name}.add({ ${fields.map(({ name }) => name).join(', ')} })`, '    // Your code: send it on, as well.']
+      : ['    // Your code: save it, send it on.']),
     '    return { message: \'Thank you: it was sent.\' }',
     '  }',
     '',
@@ -170,7 +200,11 @@ export function formFile({ tag, fields = [] }) {
     '  label.check { display: flex; gap: 0.5rem; align-items: center; }',
     '</style>',
     `<${tag} said="">`,
-    '  <form action={send} onaction={answered}>',
+    // A form that keeps records posts as a plain form (data-zb-native): the server comes back to
+    // the page, whose load then reads the records, the new one with them, and passes the answer.
+    ...(keep
+      ? ['  <!-- Sent as a plain form: the page comes back with the new record listed, and the answer. -->', '  <form action={send} onaction={answered} data-zb-native>']
+      : ['  <form action={send} onaction={answered}>']),
     ...labels,
     '    <button>Send</button>',
     '  </form>',

@@ -15,7 +15,8 @@
 // Builder hasn't been heard from for two minutes.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer, request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -86,12 +87,18 @@ export function actionsOf(manifest, keepsData = null) {
   if (!manifest) return [];
   const scripts = manifest.scripts && typeof manifest.scripts === 'object' ? manifest.scripts : {};
   const deps = { ...manifest.dependencies, ...manifest.devDependencies };
+  // An app that says where it keeps its data (`"zubra": { "data": "DATA_DIR" }`, as the Builder's
+  // do) runs on a copy of that folder: its data files are no reason to stop it. A database
+  // package or a migrate script still is (its data lives elsewhere).
+  const copies = manifest.zubra?.data === 'DATA_DIR';
+  // What dataIn finds (a .db file at the top, a migrations folder, node:sqlite) is data outside
+  // the declared folder: it still stops the app, declared or not.
   const database = DATABASES.find((name) => name in deps) ?? (typeof scripts.migrate === 'string' ? 'a migrate script' : null) ?? keepsData;
   const actions = [{ id: 'install', label: 'Install its packages', command: 'npm install --ignore-scripts', serves: false }];
   for (const { id, label, serves } of SCRIPTS) {
     if (typeof scripts[id] !== 'string') continue;
-    const blocked = serves && database ? `It keeps data (${database}): the helper starts it only on a test copy, which it can't make yet.` : null;
-    actions.push({ id, label, command: `npm run ${id}`, script: scripts[id], serves: Boolean(serves), blocked });
+    const blocked = serves && database ? `It keeps data (${database}) somewhere the helper can't copy: it starts an app only on a test copy of its data.` : null;
+    actions.push({ id, label, command: `npm run ${id}`, script: scripts[id], serves: Boolean(serves), blocked, copy: Boolean(serves && copies && !blocked) });
   }
   return actions;
 }
@@ -143,7 +150,12 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     let now = null;
     try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { now = null; }
     const fresh = actionsOf(now ?? manifest, dataIn(root));
-    return pinned.map((action) => ({ ...action, blocked: action.blocked ?? fresh.find((a) => a.id === action.id)?.blocked ?? null }));
+    // The scripts as pinned; whether one is blocked, or runs on a copy, as the folder is now.
+    return pinned.map((action) => {
+      const now = fresh.find((a) => a.id === action.id);
+      const blocked = now?.blocked ?? null;
+      return { ...action, blocked, copy: Boolean(now?.copy && !blocked) };
+    });
   };
   const confirmed = new Set();
   const runs = new Map();
@@ -212,7 +224,7 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     return {
       folder: basename(root),
       same,
-      actions: same ? current().map(({ id, label, command, script, serves, blocked }) => ({ id, label, command, script: script ?? null, serves, blocked, confirmed: confirmed.has(id) })) : [],
+      actions: same ? current().map(({ id, label, command, script, serves, blocked, copy }) => ({ id, label, command, script: script ?? null, serves, blocked, copy: Boolean(copy), confirmed: confirmed.has(id) })) : [],
       runs: same ? [...runs.values()].map(({ id, action, state, url }) => ({ id, action, state, url })) : [],
     };
   }
@@ -248,11 +260,26 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
       // This computer only: an app that reads HOST (the Builder's do) doesn't answer the network.
       env.HOST = '127.0.0.1';
     }
+    // The test copy: the app's data folder copied for this run, its own data never touched; the
+    // copy is thrown away when the run ends.
+    let scratch = null;
+    if (chosen.copy) {
+      scratch = mkdtempSync(join(tmpdir(), 'zb-data-'));
+      const data = join(root, 'data');
+      try {
+        // The files themselves, never links (a link in data/ would point the copy back at real data).
+        if (existsSync(data)) cpSync(data, scratch, { recursive: true, dereference: true });
+      } catch (error) {
+        rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        return { status: 500, body: { error: `The helper couldn't copy data/ to run it on (${error.code ?? error.message}): nothing was started.` } };
+      }
+      env.DATA_DIR = scratch;
+    }
     // --ignore-scripts: npm runs the named script only, not a pre- or post- script beside it (code
     // that was never shown or confirmed); for install, no package's install script.
     const args = chosen.id === 'install' ? [cli, 'install', '--ignore-scripts'] : [cli, 'run', chosen.id, '--ignore-scripts'];
     const child = spawn(process.execPath, args, { cwd: root, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-    const record = { id: `r${nextRun++}`, action: chosen.id, child, state: 'running', code: null, lines: [], total: 0, partial: '', url: null };
+    const record = { id: `r${nextRun++}`, action: chosen.id, child, state: 'running', code: null, lines: [], total: 0, partial: '', url: null, scratch };
     runs.set(record.id, record);
     // Finished runs kept: the last twenty.
     const finished = [...runs.values()].filter((r) => r.state !== 'running' && r.state !== 'ready');
@@ -269,13 +296,14 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     };
     child.stdout.on('data', take);
     child.stderr.on('data', take);
-    child.on('error', (error) => { take(Buffer.from(`\n${error.message}\n`)); record.state = 'failed'; });
+    child.on('error', (error) => { take(Buffer.from(`\n${error.message}\n`)); record.state = 'failed'; throwAway(record); });
     child.on('exit', (code) => {
       // npm is done: nothing it left behind in its group keeps running (POSIX; Windows: stop's taskkill).
       if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* none left */ } }
       if (record.partial) take(Buffer.from('\n'));
       record.code = code;
       if (record.state !== 'stopped') record.state = code === 0 ? 'done' : 'failed';
+      throwAway(record);
     });
     // An app the helper started: ready when it answers on its port.
     if (appPort) waitForApp(record, appPort);
@@ -320,6 +348,12 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     });
   }
 
+  /** A run's test copy of the data, gone (a file the app still had open is tried again). */
+  function throwAway(record) {
+    if (!record.scratch) return;
+    try { rmSync(record.scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); record.scratch = null; } catch { /* left in the temp folder */ }
+  }
+
   // Not heard from the Builder for a while (its tab closed): what runs stops.
   const watch = setInterval(() => {
     if (Date.now() - lastHeard < keepaliveMs) return;
@@ -343,6 +377,7 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
           if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
           else process.kill(-pid, 'SIGKILL');
         } catch { /* already gone */ }
+        throwAway(record);
       }
     },
     async close() {

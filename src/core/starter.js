@@ -105,10 +105,26 @@ export function appPlan({ name, pages = [] } = {}) {
   add(`${COMPONENTS}/error.zb`, errorText(), 'What people see at an address with no page, or when a page fails. The router finds it by its name, error.zb.');
   add('/server.js', serverText(title), 'The server: Node\'s http module. Zubra\'s server compiles the components and sends them to the browser; its router sends each address to its page; its actions run what a form sends.');
   add('/package.json', packageText(packageName(title), title), 'What npm installs (Zubra\'s compiler, runtime, server, router and actions), and the commands: npm run dev, npm start.');
+  add('/records/README.md', RECORDS_README, 'Where the app\'s records modules go: what it keeps (messages, orders), each a list in a JSON file in data/.');
   add('/README.md', readmeText(title, files.map((file) => ({ key: file.key, why: file.why }))), 'How to run the app, and what each file is.');
-  add('/.gitignore', 'node_modules\n', 'Tells git to leave out what npm installs.');
+  add('/.gitignore', 'node_modules\ndata\n', 'Tells git to leave out what npm installs, and the records the app keeps (data/).');
   return { ok: true, files, pages: planned };
 }
+
+const RECORDS_README = `# Records
+
+What the app keeps: one module per kind of record (\`messages.js\`, \`orders.js\`), each a list in a
+JSON file in \`data/\` (or in the folder \`DATA_DIR\` names). A module has \`fields\`, \`all()\` and
+\`add(values)\`.
+
+- A form keeps what is sent by calling \`add\` in its \`'use server'\` function.
+- A page shows records by calling \`all()\` in its \`load\`.
+- Only server code imports these modules, so they never reach the browser.
+
+In the Builder, **New…** makes them: a form with "Keep what is sent, as records named", and a page
+with "It shows records". When the Builder runs the app, it uses a copy of \`data/\`, so trying it
+never changes the real records.
+`;
 
 const link = (page, route) => (route
   ? `<a href="${page.address}" aria-current={route.path === '${page.address}' ? 'page' : null}>${page.title}</a>`
@@ -199,11 +215,14 @@ function packageText(name, title) {
     type: 'module',
     description: `${title}: a Zubra app.`,
     scripts: {
-      dev: 'node --watch-path=components --watch-path=server.js server.js --dev',
+      dev: 'node --watch-path=components --watch-path=records --watch-path=server.js server.js --dev',
       start: 'node server.js',
     },
     dependencies: Object.fromEntries(['actions', 'compiler', 'router', 'runtime', 'server'].map((part) => [`@zubra/${part}`, `^${ZUBRA_VERSION}`])),
     engines: { node: '>=20.19.0' },
+    // Where the app keeps its records (src/core/records.js): the DATA_DIR setting, else data/. The
+    // Builder's helper reads this, and runs the app on a copy of that folder.
+    zubra: { data: 'DATA_DIR' },
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
