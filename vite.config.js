@@ -21,6 +21,8 @@ const SERVED = {
   '/__preview/runtime/': join(packageDir('@zubra/runtime'), 'src'),
   '/__preview/theme/': join(zubraUi, 'themes'),
   '/__preview/vendor/': join(root, 'node_modules'),
+  // The Builder's own demo content (image-gallery's placeholder photos).
+  '/__preview/demo/': join(root, 'src', 'preview', 'demo'),
 };
 
 const TYPES = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };

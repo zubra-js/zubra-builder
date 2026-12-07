@@ -21,12 +21,13 @@
   import 'zubra-ui/components/empty-state.zb'
   import 'zubra-ui/components/select-field.zb'
   import 'zubra-ui/components/toggle-switch.zb'
-  import 'zubra-ui/components/tool-bar.zb'
   import 'zubra-ui/components/tree-view.zb'
   import './builder-inspector.zb'
 
-  // A click on the tree item of the file already open (the tree sends no change for it).
+  // A click, or Enter or Space, on the tree item of the file already open (the tree sends no
+  // change for it).
   function pickedAgain(event) {
+    if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return
     const item = event.composedPath().find((node) => node.getAttribute?.('role') === 'treeitem')
     if (item && current && item.dataset.id === current) emit('fileopen', current)
   }
@@ -54,10 +55,11 @@
     <span id="title" class="title">{heading}</span>
     <select-field id="component" class="pick" label="Zubra UI component" placeholder="Open a component…" options={components} value={component} onvaluechange={(event) => event.detail && emit('componentopen', event.detail)}></select-field>
     <action-button id="open-folder" variant="outline" size="sm" onclick={() => emit('folderopen')}>Open folder…</action-button>
-    <tool-bar label="History" class="history">
+    <!-- Two buttons, each its own tab stop (a tool-bar's single roving stop never reached them: both start disabled). -->
+    <div role="group" aria-label="History" class="history">
       <action-button id="undo" variant="ghost" size="sm" disabled={!canUndo} onpointerdown={() => emit('historypress')} onclick={() => emit('undo')}>Undo</action-button>
       <action-button id="redo" variant="ghost" size="sm" disabled={!canRedo} onpointerdown={() => emit('historypress')} onclick={() => emit('redo')}>Redo</action-button>
-    </tool-bar>
+    </div>
     <toggle-switch id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
     <toggle-switch id="variants" label="Show variants" checked={false} oncheckedchange={(event) => emit('variantschange', event.detail)}></toggle-switch>
     <action-button zb-if={library} id="save-as" variant="ghost" size="sm" onclick={() => emit('saveas')}>Save as…</action-button>
@@ -65,7 +67,7 @@
   <main class="panes">
     <nav zb-if={files.length > 0} id="files-pane" class="files" aria-label="Files">
       <!-- The tree sends no change for the file already open: a click on it is reported too (the Builder then selects its component). -->
-      <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)} onclick={pickedAgain}></tree-view>
+      <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)} onclick={pickedAgain} onkeydown={pickedAgain}></tree-view>
     </nav>
     <section class="preview" aria-label="Preview">
       <alert-banner zb-if={problems} id="problems" class="problems" variant="danger" heading="The compiler refused the file">{problems}</alert-banner>

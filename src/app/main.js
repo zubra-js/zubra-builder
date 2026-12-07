@@ -8,10 +8,10 @@ import './views/builder-app.zb';
 import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
-import { EditRefused } from '../core/edit.js';
-import { propsOf } from '../core/props.js';
+import { EditRefused, addedErrors } from '../core/edit.js';
+import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
-import { Conflict, directoryStore, memoryStore } from '../core/stores.js';
+import { COMPONENT_FILE, Conflict, directoryStore, memoryStore } from '../core/stores.js';
 import { Workspace } from '../core/workspace.js';
 import { compilePreview, isJsx, previewDocument, previewModules, resolveKey } from '../preview/build.js';
 import { propCommit, resetCommit } from './commit.js';
@@ -58,7 +58,9 @@ async function scriptsFor(files) {
       if (key in extras || ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files)) continue;
       // A package's own script is beside it in node_modules; the folder's file of the same path
       // is another file.
-      const text = isPackageKey(key) ? await packageScript(key) : await state.workspace.read(key).catch(() => null);
+      // Read from the store each time, not the workspace's held copy: the Builder never edits a
+      // script, so another editor's change to it must show in the next preview.
+      const text = isPackageKey(key) ? await packageScript(key) : await state.workspace.store.read(key).catch(() => null);
       if (text === null) continue; // compilePreview reports it as a missing import
       extras[key] = text;
       await visit(key, text);
@@ -102,6 +104,19 @@ async function packageScript(key) {
   try { return await state.workspace.store.read(`/node_modules/${key}`); } catch { return null; }
 }
 
+/** Whether `key`, a component file not in the list, has been added to the folder; if so, list it. */
+async function added(key) {
+  if (state.mode !== 'folder' || !COMPONENT_FILE.test(key)) return false;
+  try {
+    await state.workspace.store.read(key);
+  } catch {
+    return false;
+  }
+  state.keys = [...new Set([...state.keys, key])].sort();
+  app.files = treeOf(state.keys);
+  return true;
+}
+
 /** The entry and every component it imports, by key: the workspace's files, and packages' components. */
 async function closure(entry) {
   const files = {};
@@ -113,7 +128,9 @@ async function closure(entry) {
       if (text === null) return; // compilePreview reports the import
       files[key] = text;
     } else {
-      if (!known.has(key)) return;
+      // An import of a file the Builder hasn't listed: one added since the folder was opened, if
+      // it is there now (it joins the list and the tree).
+      if (!known.has(key) && !(await added(key))) return;
       try {
         files[key] = await state.workspace.read(key);
       } catch (error) {
@@ -317,6 +334,10 @@ async function selectParent() {
   await selectPath(pathOf(doc, element.parent));
 }
 
+/** Whether a key press is in a control of the Builder's (anything that takes keys itself). */
+const CONTROL = 'input, textarea, select, button, a[href], [contenteditable]:not([contenteditable="false"]), [role="treeitem"], [role="tree"], [role="switch"], [role="listbox"], [role="option"], [role="combobox"], [role="menu"], [role="menuitem"], [role="slider"], [role="tab"]';
+const inControl = (path) => path.some((node) => node instanceof Element && node.matches(CONTROL));
+
 /**
  * Whether a key press is typing in a field, so Ctrl+Z is the field's own undo. A select menu has
  * no undo of its own: never. An inspector field that shows what the file holds (its edit was
@@ -346,8 +367,10 @@ async function showSelection() {
   if (!state.entry || !view) return;
   const text = await state.workspace.read(state.entry);
   const doc = scan(text);
-  // How to use the opened component, whatever is selected in it.
-  const usage = usageOf({ key: state.entry, tag: doc.host?.name, library: state.mode === 'library' });
+  const files = state.preview?.entry === state.entry ? state.preview.files : await closure(state.entry);
+  // How to use the opened component, whatever is selected in it: with its required props.
+  const required = doc.host ? propsOf(manifestOf(state.entry, files)).filter((prop) => bindingOf(doc, doc.host, prop, { host: true }).current?.kind === 'none') : [];
+  const usage = usageOf({ key: state.entry, tag: doc.host?.name, library: state.mode === 'library', required });
   Object.assign(view, { usage: usage.snippet, install: usage.install, usageFrom: usage.from });
   const element = state.selection ? elementAtPath(doc, state.selection.path) : null;
   if (!element) {
@@ -365,7 +388,6 @@ async function showSelection() {
     .map((tag) => ({ id: pathOf(doc, tag).join('.'), path: pathOf(doc, tag), label: `<${tag.name}>`, current: tag === element }));
   Object.assign(view, { heading: `<${element.name}>`, location: `${state.entry}:${line}:${column}${devtools}`, file: state.entry, line, tag: element.name, trail });
   highlight();
-  const files = state.preview?.entry === state.entry ? state.preview.files : await closure(state.entry);
   const host = element === doc.host;
   let key = host ? state.entry : null;
   if (!host) {
@@ -447,6 +469,8 @@ async function edit({ workspace, key }, label, make) {
 
 async function history(direction) {
   if (!state.workspace) return;
+  // The history button that has the focus (pressed with the keyboard), if any.
+  const from = document.activeElement?.closest?.('#undo, #redo') ?? null;
   try {
     const step = await state.workspace[direction]();
     if (step) status(`${direction === 'undo' ? 'Undid' : 'Redid'} ${step.label} in ${step.key}.`);
@@ -457,6 +481,16 @@ async function history(direction) {
     } else status(`Couldn't ${direction}: ${error.message}`, 'danger');
   }
   await refresh();
+  // A button disabled under the focus drops it to the page: keep it on the history buttons.
+  if (from) {
+    await new Promise(requestAnimationFrame);
+    const button = (host) => host?.querySelector('button') ?? null;
+    const here = button(from);
+    if (here?.disabled) {
+      const other = button(app.querySelector(from.id === 'undo' ? '#redo' : '#undo'));
+      (other && !other.disabled ? other : previewHost()).focus();
+    }
+  }
 }
 const undo = () => history('undo');
 const redo = () => history('redo');
@@ -468,7 +502,7 @@ const redo = () => history('redo');
 async function openLibrary(name) {
   const key = `/components/${name}.zb`;
   if (!(key in librarySources)) throw new Error(`no Zubra UI component ${name}`);
-  state.library ??= new Workspace({ compiler: state.compiler, store: memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` }) });
+  state.library ??= new Workspace({ compiler: state.compiler, store: memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` }), verify: verifyEdit });
   if (state.workspace !== state.library) {
     state.workspace = state.library;
     state.keys = await state.workspace.keys();
@@ -480,12 +514,23 @@ async function openLibrary(name) {
   await openFile(key);
 }
 
+/**
+ * Before an edit is written: it must not stop the file compiling. (The pipeline already refuses
+ * one that wouldn't parse; this catches a value the compiler rejects, such as a literal of the
+ * wrong kind for a prop.) Errors the file already had don't count.
+ */
+async function verifyEdit(key, before, after) {
+  const files = await closure(key);
+  const added = addedErrors(state.compiler, key, files, before, after);
+  if (added.length) throw new EditRefused('the edit would stop the file compiling', added);
+}
+
 /** Whether the in-memory Zubra UI copy holds an edit (one not undone). */
 const libraryChanged = () => Boolean(state.library) && [...state.library.files].some(([key, text]) => text !== librarySources[key]);
 
 /** Open a folder: any FileSystemDirectoryHandle (from showDirectoryPicker, or the tests'). */
 async function openDirectory(handle) {
-  state.workspace = new Workspace({ compiler: state.compiler, store: directoryStore(handle) });
+  state.workspace = new Workspace({ compiler: state.compiler, store: directoryStore(handle), verify: verifyEdit });
   state.packages = new Map(); // packages are read from each folder's own node_modules
   state.keys = await state.workspace.keys();
   state.mode = 'folder';
@@ -641,8 +686,9 @@ function wire() {
   addEventListener('keydown', (event) => {
     const path = event.composedPath();
     const typing = isTyping(path);
-    // Escape, outside a field: select the parent of the selected tag (up to the component).
-    if (event.key === 'Escape' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    // Escape, outside any control (a field, a menu, a button, the tree): select the parent of the
+    // selected tag, up to the component. In a control, Escape is the control's.
+    if (event.key === 'Escape' && !inControl(path) && !event.ctrlKey && !event.metaKey && !event.altKey) {
       selectParent();
       return;
     }

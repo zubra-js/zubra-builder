@@ -113,12 +113,19 @@ export function bridge({ channel, setup }) {
   // from the page (a link isn't followed, a button isn't pressed).
   // Only a press that began here: a drag that starts in the Builder (selecting text) and ends over
   // the preview is no pick.
-  const down = new Set();
-  document.addEventListener('pointerdown', (event) => { if (event.isPrimary && event.button === 0) down.add(event.pointerId); }, true);
+  // A press that moved (a drag) picks only if it ends on what it began on: what was pressed is
+  // what is selected.
+  const down = new Map(); // pointerId → { x, y, target }
+  document.addEventListener('pointerdown', (event) => {
+    if (event.isPrimary && event.button === 0) down.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.composedPath()[0] });
+  }, true);
   document.addEventListener('pointercancel', (event) => down.delete(event.pointerId), true);
   document.addEventListener('pointerup', (event) => {
-    const began = down.delete(event.pointerId);
-    if (picking && began && event.isPrimary && event.button === 0) select(event);
+    const began = down.get(event.pointerId);
+    down.delete(event.pointerId);
+    if (!picking || !began || !event.isPrimary || event.button !== 0) return;
+    const still = Math.hypot(event.clientX - began.x, event.clientY - began.y) <= 6;
+    if (still || event.composedPath()[0] === began.target) select(event);
   }, true);
   document.addEventListener('click', (event) => {
     if (!picking) return;
@@ -138,8 +145,11 @@ export function bridge({ channel, setup }) {
       Object.assign(element, setup.props);
       // Each variant: the same instance, with one prop set to one of its values.
       for (const variant of document.querySelectorAll('[data-zb-variant]')) {
-        const { name, value } = setup.variants[Number(variant.getAttribute('data-zb-variant'))] ?? {};
-        if (name) Object.assign(variant, setup.props, { [name]: value });
+        const index = Number(variant.getAttribute('data-zb-variant'));
+        const { name, value } = setup.variants[index] ?? {};
+        // Its own `name`, as its attribute has (build.js): radios don't join across instances.
+        const own = typeof setup.props.name === 'string' ? { name: `${setup.props.name}-v${index}` } : {};
+        if (name) Object.assign(variant, setup.props, own, { [name]: value });
       }
       // While picking, the click handler above takes the click first, so these run only when
       // the preview is being used.

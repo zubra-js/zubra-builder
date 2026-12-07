@@ -17,7 +17,7 @@ export function findAttribute(src, element, name) {
  * Returns `{ edit: null, readOnly }` when the current value is an expression the Builder won't
  * replace.
  */
-export function setAttribute(doc, element, name, value, { useSite = false } = {}) {
+export function setAttribute(doc, element, name, value, { useSite = false, attribute = null } = {}) {
   const { src } = doc;
   const attr = findAttribute(src, element, name);
   if (attr) {
@@ -25,6 +25,12 @@ export function setAttribute(doc, element, name, value, { useSite = false } = {}
     if (current.kind === 'expression') return { edit: null, readOnly: true };
     if ((current.kind === 'text' || current.kind === 'literal') && sameValue(current.value, value)) return { edit: null };
     const text = writeValue(value, current, { useSite });
+    // On a use site the compiler takes quoted text under any case of the name (`LABEL="Hi"`), but
+    // a `{…}` value only under the prop's own attribute name: write that name with it.
+    const written = src.slice(attr.name.start, attr.name.end);
+    if (useSite && attribute && text.startsWith('{') && written !== attribute && asciiLower(written) === asciiLower(attribute)) {
+      return { edit: { start: attr.name.start, end: current.kind === 'none' ? attr.name.end : attr.value.end, text: `${attribute}=${text}`, region: tagRegion(element) } };
+    }
     if (current.kind === 'none') return { edit: { start: attr.name.end, end: attr.name.end, text: `=${text}`, region: tagRegion(element) } };
     return { edit: { start: attr.value.start, end: attr.value.end, text, region: tagRegion(element) } };
   }
@@ -96,6 +102,18 @@ export function applyEdit(compiler, path, text, edit, { format = 'if-clean' } = 
     if (!check.ok) throw new EditRefused('the edit would leave the file unreadable', check.diagnostics);
   }
   return { text: next, changed: next !== text, formatted };
+}
+
+/**
+ * The compile errors file `key` has with `after` that it didn't have with `before`, given the
+ * other files it imports (`files`, by key). An edit that adds one would break the file: the
+ * controller refuses it (Workspace `verify`). Errors it already had don't count, so a file that
+ * didn't compile can still be edited.
+ */
+export function addedErrors(compiler, key, files, before, after) {
+  const errors = (text) => (compiler.compileJs(key, { ...files, [key]: text }).diagnostics ?? []).filter((d) => (d.severity ?? 'error') === 'error');
+  const had = new Set(errors(before).map((d) => `${d.code} ${d.message}`));
+  return errors(after).filter((d) => !had.has(`${d.code} ${d.message}`));
 }
 
 export class EditRefused extends Error {

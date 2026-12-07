@@ -43,11 +43,13 @@ test('components imported from a package: the folder\'s own node_modules, else t
 
 test('image-gallery by name shows photos, and nothing is blocked', async ({ page }) => {
   const blocked = [];
-  page.on('console', (message) => { if (/Content Security Policy|Couldn't load/i.test(message.text())) blocked.push(message.text()); });
+  page.on('console', (message) => { if (/Content Security Policy|Couldn't load|unsafe URL/i.test(message.text())) blocked.push(message.text()); });
   await openBuilder(page);
   await openComponent(page, 'image-gallery');
   const preview = await previewReady(page);
   await expect(preview.locator('image-gallery img')).toHaveCount(4);
+  // Drawn, not just there: each photo loaded.
+  await expect.poll(() => preview.locator('image-gallery img').evaluateAll((images) => images.map((image) => image.complete && image.naturalWidth > 0))).toEqual([true, true, true, true]);
   await expect(preview.locator('image-gallery')).not.toContainText("Couldn't load");
   expect(blocked).toEqual([]);
 });

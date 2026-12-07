@@ -1,7 +1,8 @@
 // Variants and usage (src/app/usage.js), and how the preview document lays the variants out.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { propsOf, unionOfStrings } from '../src/core/props.js';
+import { bindingOf, propsOf, unionOfStrings } from '../src/core/props.js';
+import { scan } from '../src/core/scanner.js';
 import { usageOf, variantsOf } from '../src/app/usage.js';
 import { previewDocument } from '../src/preview/build.js';
 import { loadCompiler } from './helpers.js';
@@ -51,6 +52,18 @@ test('usage: the snippet and, for Zubra UI, the command that adds the component'
   assert.match(quoted.snippet, /import '\.\/it\\'s\/x-badge\.zb'/);
   const files = { '/page.zb': quoted.snippet.replace('<x-badge></x-badge>', '<x-page>\n  <x-badge></x-badge>\n</x-page>'), "/it's/x-badge.zb": '<x-badge>\n  <b>hi</b>\n</x-badge>\n' };
   assert.equal(compiler.compileJs('/page.zb', files).ok, true, JSON.stringify(compiler.compileJs('/page.zb', files).diagnostics));
+});
+
+test('usage: a component with required props gets each, with a placeholder of its kind, and compiles', () => {
+  const child = '<script lang="ts">\n  declare const tone: "a" | "b"\n</script>\n<x-req title count tone on label="x">\n  <b>{title}{count}{tone}{on}{label}</b>\n</x-req>\n';
+  const doc = scan(child);
+  const props = propsOf(compiler.manifest('/x-req.zb', { '/x-req.zb': child }).declaration);
+  const required = props.filter((prop) => bindingOf(doc, doc.host, prop, { host: true }).current?.kind === 'none');
+  const { snippet } = usageOf({ key: '/x-req.zb', tag: 'x-req', library: false, required });
+  assert.match(snippet, /<x-req title=\{null\} count=\{null\} tone="a" on=\{null\}><\/x-req>/);
+  const use = (tag) => `<script>\n  import './x-req.zb'\n</script>\n<x-page>\n  ${tag}\n</x-page>\n`;
+  assert.equal(compiler.compileJs('/page.zb', { '/page.zb': use(snippet.match(/<x-req[^]*<\/x-req>/)[0]), '/x-req.zb': child }).ok, true);
+  assert.equal(compiler.compileJs('/page.zb', { '/page.zb': use('<x-req></x-req>'), '/x-req.zb': child }).ok, false);
 });
 
 test('variants: unions written with single quotes, across lines, in parentheses, or with | in a value', () => {

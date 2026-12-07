@@ -28,7 +28,7 @@ A folder's components may import Zubra UI as a package (`import 'zubra-ui/compon
 - **The file is the only source of truth.** Every action is a `{start, end, text}` edit on a `.zb` file.
   - The edit is made by the Builder's lossless scanner (`src/core/scanner.js`, the same rules as `zubra fmt`).
   - The lines it touched are then laid out by the compiler's own `formatRange`, but only if they were fmt-clean before.
-  - The file must still parse afterwards, or nothing is written.
+  - The file must still parse afterwards, and gain no compile error (a value the compiler rejects for that prop), or nothing is written.
 - **The Builder never edits these:** `<script>` and `<style>` bodies, comments, `{…}` expressions other than plain literals, and JSX components.
 - **The Builder is a Zubra app.** Its page is two Zubra components made of Zubra UI (`src/app/views/builder-app.zb`, `builder-inspector.zb`), run by a plain controller (`src/app/main.js`) that holds the files, the preview and the selection.
 - **The preview is the project's real output.** It is compiled in the page by `@zubra/compiler`'s WebAssembly build and run with `@zubra/runtime`. It runs in an `<iframe sandbox="allow-scripts" srcdoc>` at an opaque origin and reaches the Builder only by `postMessage`.

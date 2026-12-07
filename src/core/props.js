@@ -122,7 +122,7 @@ export function shownValue(prop, binding) {
 export function propEdit(doc, element, prop, value, { host }) {
   const binding = bindingOf(doc, element, prop, { host });
   if (!binding.editable) throw new Error(`${prop.name} can't be edited here: ${binding.reason}`);
-  return setAttribute(doc, element, binding.name, value, { useSite: !host }).edit;
+  return setAttribute(doc, element, binding.name, value, { useSite: !host, attribute: host ? null : prop.attribute }).edit;
 }
 
 /** The edit that removes `prop` from a tag that uses the component (back to its default). */

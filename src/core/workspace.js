@@ -11,11 +11,14 @@ export class Workspace extends EventTarget {
    * @param {Store} options.store where the files live (stores.js)
    * @param {'if-clean' | 'always' | 'never'} [options.format] when edited lines are laid out
    */
-  constructor({ compiler, store, format = 'if-clean' }) {
+  constructor({ compiler, store, format = 'if-clean', verify = null }) {
     super();
     this.compiler = compiler;
     this.store = store;
     this.format = format;
+    // `verify(key, before, after)`, before an edit is written: throws EditRefused to refuse it
+    // (the controller checks that the edit adds no compile error).
+    this.verify = verify;
     this.files = new Map();
     this.done = [];
     this.undone = [];
@@ -69,6 +72,7 @@ export class Workspace extends EventTarget {
     const edit = make(scan(before));
     const result = applyEdit(this.compiler, key, before, edit, { format: this.format });
     if (!result.changed) return { changed: false, formatted: false, before, after: before };
+    if (this.verify) await this.verify(key, before, result.text);
     await this.store.write(key, result.text, before);
     this.files.set(key, result.text);
     this.done.push({ key, before, after: result.text, label });

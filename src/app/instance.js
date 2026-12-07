@@ -33,15 +33,15 @@ export function emptyDefaults(doc) {
 /** A demo value that names a file of Zubra UI's site (`gallery/gallery.json`): not in the package, so not in the preview. */
 const siteFile = (value) => typeof value === 'string' && /^(?![a-z]+:|\/)[^\s]+\.json$/i.test(value);
 
-/** A placeholder photo: an SVG `data:` URL, which the preview's Content Security Policy allows. */
-const photo = (hue, width, height, alt) => ({
-  src: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="hsl(${hue} 45% 62%)"/><circle cx="${width * 0.7}" cy="${height * 0.3}" r="${Math.min(width, height) / 8}" fill="hsl(${hue} 70% 88%)"/></svg>`)}`,
-  alt, width, height, caption: alt,
-});
+/**
+ * A placeholder photo, served by the Builder (`/__preview/demo/`, src/preview/demo/). Not a `data:`
+ * URL: the runtime only binds relative, http(s), mailto and tel URLs to `src`.
+ */
+const photo = (n, width, height) => ({ src: `/__preview/demo/photo-${n}.svg`, alt: `Sample photo ${n}`, width, height, caption: `Sample photo ${n}` });
 
 /** Demo content the Builder adds where Zubra UI's demo needs a file of its site. */
 const BUILDER_DEMOS = {
-  'image-gallery': { props: { items: [photo(200, 640, 420, 'Sample photo 1'), photo(28, 420, 560, 'Sample photo 2'), photo(140, 600, 400, 'Sample photo 3'), photo(270, 480, 480, 'Sample photo 4')] } },
+  'image-gallery': { props: { items: [photo(1, 640, 420), photo(2, 420, 560), photo(3, 600, 400), photo(4, 480, 480)] } },
 };
 
 /**

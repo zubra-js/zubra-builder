@@ -27,6 +27,7 @@ The Builder lives in `zubra-js/zubra-builder`, ISC like the others. It depends o
 - **Edited lines are formatted with the compiler's own formatter** (`formatRange`), but only if those lines were already fmt-clean before the edit.
   - Lines the author left unformatted stay as written.
   - The alternative, formatting whatever an edit touches, would turn a one-attribute change in most Zubra UI files into a ten-line diff. This choice is listed in `plan/open-questions.md`.
+- **An edit that would break the file isn't written.** The file must still parse, and the edit may add no compile error (`addedErrors`, `src/core/edit.js`). Errors the file already had don't count.
 - **Line endings, a byte-order mark and indentation are kept as found.** The corpus is checked out with LF here; the browser test edits a CRLF file, and only one line of it changes.
 - **What the Builder never changes:**
   - `<script>` and `<style>` bodies;

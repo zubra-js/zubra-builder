@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { demos } from 'zubra-ui/site/demos.js';
-import { applyEdit, insertAttribute } from '../src/core/edit.js';
+import { EditRefused, addedErrors, applyEdit, insertAttribute } from '../src/core/edit.js';
 import { bindingOf, propEdit, propsOf, valueFromInput } from '../src/core/props.js';
 import { scan } from '../src/core/scanner.js';
 import { memoryStore } from '../src/core/stores.js';
@@ -132,4 +132,44 @@ test('the preview: demo content fills a default that is only a placeholder objec
   const src = readFileSync(join(root, 'node_modules', 'zubra-ui', 'components', 'chat-message.zb'), 'utf8');
   const instance = instanceFor(scan(src), demos['chat-message']);
   assert.ok('message' in instance.props, JSON.stringify(Object.keys(instance.props)));
+});
+
+test('an edit that adds a compile error is refused before it is written; one that adds none goes through', async () => {
+  const list = '<x-list items={[]}>\n  <b>{items.length}</b>\n</x-list>\n';
+  const page = "<script>\n  import './x-list.zb'\n</script>\n<x-page>\n  <x-list items={[1, 2]}></x-list>\n</x-page>\n";
+  // A literal of the wrong kind for the prop (its default is an array): ZB4007.
+  assert.deepEqual(addedErrors(compiler, '/x-page.zb', { '/x-list.zb': list }, page, page.replace('{[1, 2]}', '"three"')).map((d) => d.code), ['ZB4007']);
+  assert.deepEqual(addedErrors(compiler, '/x-page.zb', { '/x-list.zb': list }, page, page.replace('{[1, 2]}', '{[3, 4]}')), []);
+  // An error the file already had doesn't count: a broken file can still be edited.
+  const broken = page.replace('{[1, 2]}', '{7}');
+  assert.deepEqual(addedErrors(compiler, '/x-page.zb', { '/x-list.zb': list }, broken, broken.replace('<x-page>', '<x-page title="t">')), []);
+  // Through the workspace: refused, nothing written, no history.
+  const store = memoryStore({ '/x-page.zb': page, '/x-list.zb': list });
+  const verify = async (key, before, after) => {
+    const added = addedErrors(compiler, key, { '/x-list.zb': list }, before, after);
+    if (added.length) throw new EditRefused('the edit would stop the file compiling', added);
+  };
+  const workspace = new Workspace({ compiler, store, verify });
+  const props = propsOf(compiler.manifest('/x-list.zb', { '/x-list.zb': list }).declaration);
+  const items = props.find((prop) => prop.name === 'items');
+  await assert.rejects(workspace.edit('/x-page.zb', (doc) => propEdit(doc, doc.elements.find((e) => e.name === 'x-list'), items, 'three', { host: false })), /stop the file compiling: .*must be an array/);
+  assert.equal(store.peek('/x-page.zb'), page);
+  assert.equal(workspace.canUndo, false);
+  const ok = await workspace.edit('/x-page.zb', (doc) => propEdit(doc, doc.elements.find((e) => e.name === 'x-list'), items, [3, 4], { host: false }));
+  assert.equal(ok.changed, true);
+});
+
+test('a use-site prop written in upper case gets its own name when its value needs braces', () => {
+  const tag = '<x-tag label="">\n  <b>{label}</b>\n</x-tag>\n';
+  const page = "<script>\n  import './x-tag.zb'\n</script>\n<x-page>\n  <x-tag LABEL=\"Hi\"></x-tag>\n</x-page>\n";
+  const label = propsOf(compiler.manifest('/x-tag.zb', { '/x-tag.zb': tag }).declaration).find((prop) => prop.name === 'label');
+  const doc = scan(page);
+  const element = doc.elements.find((e) => e.name === 'x-tag');
+  const apply = (edit) => page.slice(0, edit.start) + edit.text + page.slice(edit.end);
+  // Quoted text: the author's name stays.
+  assert.match(apply(propEdit(doc, element, label, 'Bye', { host: false })), /<x-tag LABEL="Bye">/);
+  // Both quotes in the value: braces, under the prop's own name, and the file compiles.
+  const both = apply(propEdit(doc, element, label, 'it\'s "q"', { host: false }));
+  assert.match(both, /<x-tag label=\{"it's \\"q\\""\}>/);
+  assert.equal(compiler.compileJs('/x-page.zb', { '/x-page.zb': both, '/x-tag.zb': tag }).ok, true);
 });

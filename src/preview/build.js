@@ -174,17 +174,20 @@ export function previewDocument({ modules, locals = {}, instance, assets, channe
     "base-uri 'none'",
   ].join('; ');
   const imports = { ...assets.runtime, ...assets.imports, ...Object.fromEntries(Object.entries(locals).map(([specifier, code]) => [specifier, dataUrl(code)])) };
-  const attrs = Object.entries(instance.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeAttr(value)}"`).join('');
+  // A variant's `name` is its own: native radios (radio-group) with one name join one group across
+  // every instance on the page, and only one of them could show its value.
+  const attrsFor = (variant) => Object.entries(instance.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeAttr(variant !== null && name === 'name' ? `${value}-v${variant}` : value)}"`).join('');
+  const attrs = attrsFor(null);
   const opener = instance.opener ? `<button type="button" data-zb-open="">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : '';
   const trigger = instance.trigger ? `<button type="button" data-zb-trigger>${escapeAttr(instance.trigger.label ?? 'Show')}</button>` : '';
   // Every variant: one more instance per value of each prop with a fixed set of values, each
   // marked as the component itself (a click on any of them selects it).
   const variants = (instance.variants ?? []).flatMap(({ name, values }) => values.map((value) => ({ name, value })));
-  const element = (extra) => `<${instance.tag}${extra} data-zb-at="${escapeAttr(instance.at)}"${attrs}>${instance.html ?? ''}</${instance.tag}>`;
+  const element = (extra, variant = null) => `<${instance.tag}${extra} data-zb-at="${escapeAttr(instance.at)}"${attrsFor(variant)}>${instance.html ?? ''}</${instance.tag}>`;
   let index = 0;
   const gallery = !instance.variants ? ''
     : !instance.variants.length ? `<p class="variants-none" data-zb-variants>&lt;${instance.tag}&gt; has no variants: none of its props has a fixed set of values.</p>`
-    : `<div class="variants" data-zb-variants>${instance.variants.map(({ name, values }) => `<section><h2>${escapeAttr(name)}</h2><div class="variant-row">${values.map((value) => `<figure>${instance.opener ? `<button type="button" data-zb-open="${index}">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : ''}${element(` data-zb-variant="${index++}"`)}<figcaption>${escapeAttr(value === '' ? '(empty)' : value)}</figcaption></figure>`).join('')}</div></section>`).join('')}</div>`;
+    : `<div class="variants" data-zb-variants>${instance.variants.map(({ name, values }) => `<section><h2>${escapeAttr(name)}</h2><div class="variant-row">${values.map((value) => `<figure>${instance.opener ? `<button type="button" data-zb-open="${index}">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : ''}${element(` data-zb-variant="${index}"`, index++)}<figcaption>${escapeAttr(value === '' ? '(empty)' : value)}</figcaption></figure>`).join('')}</div></section>`).join('')}</div>`;
   const setup = {
     tag: instance.tag,
     props: instance.props ?? {},
