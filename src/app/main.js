@@ -9,7 +9,7 @@ import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
 import { EditRefused } from '../core/edit.js';
-import { importSpecifiers, zbImports } from '../core/imports.js';
+import { importersIn, importSpecifiers, zbImports } from '../core/imports.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
 import { COMPONENT_FILE, Conflict, directoryStore, memoryStore } from '../core/stores.js';
@@ -290,8 +290,17 @@ addEventListener('message', async (event) => {
     // A click in the preview while picking. The preview isn't being used then (the bridge takes
     // every click), so the Builder takes the keyboard focus back: Ctrl+Z after a click is the
     // Builder's. The preview can never ask for an undo itself: it runs the project's code.
+    // Typing in an inspector field not yet committed belongs to the tag it was typed for: leave the
+    // field first, which commits it there (its change fires now, before the selection moves).
+    if (focusInInspector()) {
+      let field = document.activeElement;
+      while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+      field?.blur?.();
+    }
     // A pick from the keyboard (Enter or Space on a control in the preview) keeps the user's place.
-    if (data.via !== 'keyboard' && document.activeElement === preview.frame) previewHost().focus({ preventScroll: true });
+    // A pointer pick takes the focus to the preview's frame, from wherever it was: Escape and the
+    // arrow keys then act on the selection, not on the control that last had the focus.
+    if (data.via !== 'keyboard') previewHost().focus({ preventScroll: true });
     if (preview.entry !== state.entry || !Array.isArray(data.chain) || data.chain.length > 64) return;
     const marks = data.chain.filter((at) => typeof at === 'string' && /^\d+:\d+$/.test(at)).map((at) => at.split(':').map(Number));
     // The innermost mark in the opened file: a tag written in that file. (Marks from other files
@@ -416,6 +425,22 @@ async function showSelection() {
   // given again: that would put each field back to its value, over what the user is typing.
   const rows = inspectorRows(doc, element, propsOf(declaration), host, state.errors);
   if (JSON.stringify(rows) !== JSON.stringify(view.rows)) view.rows = rows;
+  // Another tag shown in the same rows (two tags alike): each field shows that tag's value, not
+  // what was typed into it for the last one.
+  const shown = `${state.entry}#${state.selection.path.join('.')}`;
+  if (state.shown !== shown) {
+    state.shown = shown;
+    await new Promise(requestAnimationFrame);
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    for (const row of rows) {
+      if (typeof row.value !== 'string') continue;
+      const field = deepQuery(view, `[data-prop="${CSS.escape(row.name)}"]`);
+      const input = field && deepQuery(field, 'input:not([type=checkbox]):not([type=radio]), textarea');
+      // Never the field being typed in now.
+      if (input && input !== active && input.value !== row.value) input.value = row.value;
+    }
+  }
   view.dataset.host = host ? 'true' : 'false';
   state.inspecting = { workspace: state.workspace, key: state.entry, path: state.selection.path, tag: element.name, props: propsOf(declaration), host };
 }
@@ -513,7 +538,7 @@ async function edit({ workspace, key }, label, make) {
     else {
       const lines = changedLines(result.before, result.after);
       const where = workspace === state.library ? ' in the in-memory copy (Save as… keeps it)' : '';
-      status(`Wrote ${key}${where}: ${label}, ${lines} line${lines === 1 ? '' : 's'} changed${result.formatted ? ', laid out by zubra fmt' : ''}.`, 'success');
+      status(`Wrote ${key}${where}: ${label}, ${lines} line${lines === 1 ? '' : 's'} changed${result.formatted ? ', laid out by zubra fmt' : ''}.${result.warning ? ` Note: ${result.warning}` : ''}`, result.warning ? 'neutral' : 'success');
     }
   } catch (error) {
     if (error instanceof Conflict) {
@@ -579,7 +604,18 @@ async function openLibrary(name) {
 }
 
 /** Before an edit is written: it may add no compile error (src/app/commit.js `verifier`). */
-const verifyEdit = (key, before, after) => verifier(state.compiler, closure)(key, before, after);
+const verifyEdit = (key, before, after) => verifier(state.compiler, closure, importersOf)(key, before, after);
+
+/** The workspace's component files that use `key`, directly or through others. */
+async function importersOf(key) {
+  const keys = state.mode === 'library' ? Object.keys(librarySources) : state.keys;
+  const texts = {};
+  for (const k of keys) {
+    if (!/\.zb$/.test(k)) continue;
+    try { texts[k] = await state.workspace.read(k); } catch { /* unreadable: not checked */ }
+  }
+  return importersIn(texts, key, resolveKey);
+}
 
 /** Whether the in-memory Zubra UI copy holds an edit (one not undone). */
 const libraryChanged = () => Boolean(state.library) && [...state.library.files].some(([key, text]) => text !== librarySources[key]);

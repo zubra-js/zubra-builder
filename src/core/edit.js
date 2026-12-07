@@ -125,9 +125,25 @@ function lineEnding(text) {
  * didn't compile can still be edited.
  */
 export function addedErrors(compiler, key, files, before, after) {
-  const errors = (text) => (compiler.compileJs(key, { ...files, [key]: text }).diagnostics ?? []).filter((d) => (d.severity ?? 'error') === 'error');
-  const had = new Set(errors(before).map((d) => `${d.code} ${d.message}`));
-  return errors(after).filter((d) => !had.has(`${d.code} ${d.message}`));
+  return errorsAdded(compiler, key, { ...files, [key]: before }, { ...files, [key]: after });
+}
+
+/**
+ * The compile errors file `key` has with the files `after` that it didn't have with `before`:
+ * also for a file that only uses the one that changed. A leading byte-order mark is left out of the
+ * check: the compiler refuses it at 1:1, which would hide every other error.
+ */
+export function errorsAdded(compiler, key, before, after) {
+  const had = new Set(compileErrors(compiler, key, before).map((d) => `${d.code} ${d.message}`));
+  return compileErrors(compiler, key, after).filter((d) => !had.has(`${d.code} ${d.message}`));
+}
+
+const BOM = String.fromCharCode(0xfeff);
+const withoutBom = (files) => Object.fromEntries(Object.entries(files).map(([k, text]) => [k, typeof text === 'string' && text.startsWith(BOM) ? text.slice(1) : text]));
+
+/** File `key`'s compile errors, given `files` (by key; `files[key]` is its text, or pass `text`). */
+export function compileErrors(compiler, key, files, text = files[key]) {
+  return (compiler.compileJs(key, withoutBom({ ...files, [key]: text })).diagnostics ?? []).filter((d) => (d.severity ?? 'error') === 'error');
 }
 
 export class EditRefused extends Error {

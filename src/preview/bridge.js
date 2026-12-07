@@ -151,7 +151,7 @@ export function bridge({ channel, setup }) {
     if (event.isPrimary && event.button === 0) down.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.composedPath()[0] });
     keep(event);
   }, true);
-  for (const type of ['mousedown', 'mouseup', 'touchstart', 'touchend', 'dragstart']) document.addEventListener(type, (event) => { if (picking && !(type === 'mousedown' && onScrollbar(event))) keep(event); }, { capture: true, passive: false });
+  for (const type of ['mousedown', 'mouseup', 'touchstart', 'touchend', 'dragstart', 'dblclick', 'contextmenu', 'auxclick']) document.addEventListener(type, (event) => { if (picking && !(type === 'mousedown' && onScrollbar(event))) keep(event); }, { capture: true, passive: false });
   document.addEventListener('pointermove', (event) => { if (down.has(event.pointerId)) keep(event); }, true);
   document.addEventListener('pointercancel', (event) => down.delete(event.pointerId), true);
   document.addEventListener('pointerup', (event) => {

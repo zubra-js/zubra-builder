@@ -47,7 +47,9 @@
   .status { margin: 0; min-height: 1.4em; color: var(--muted-foreground); font-size: 0.88rem; }
   .status[data-tone="success"] { color: var(--foreground); }
   .status[data-tone="danger"] { color: var(--destructive); }
-  .inspector { grid-area: inspector; overflow: auto; padding: 0.75rem 1rem; border-left: 1px solid var(--border); }
+  /* position: the inspector holds absolutely placed bits (copy-button's hidden status); without a
+     containing block here they stretch the page, and the whole Builder scrolls away. */
+  .inspector { grid-area: inspector; overflow: auto; position: relative; padding: 0.75rem 1rem; border-left: 1px solid var(--border); }
 </style>
 <builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral">
   <header class="bar">

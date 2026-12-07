@@ -209,3 +209,31 @@ test('undo of a file that can no longer be written drops its steps, so the rest 
   assert.equal(step.key, '/b.zb');
   assert.equal(held.get('/b.zb'), files['/b.zb']);
 });
+
+test('the edit check covers the files that use the edited one, and says when it couldn\'t check', async () => {
+  const { verifier } = await import('../src/app/commit.js');
+  const { importersIn } = await import('../src/core/imports.js');
+  const { resolveKey } = await import('../src/preview/build.js');
+  const list = '<x-list items={[]}>\n  <b>{items.length}</b>\n</x-list>\n';
+  const page = "<script>\n  import './x-list.zb'\n</script>\n<x-page>\n  <x-list items={[1, 2]}></x-list>\n</x-page>\n";
+  const shell = "<script>\n  import './x-page.zb'\n</script>\n<x-shell>\n  <x-page></x-page>\n</x-shell>\n";
+  const texts = { '/x-list.zb': list, '/x-page.zb': page, '/x-shell.zb': shell };
+  assert.deepEqual(importersIn(texts, '/x-list.zb', resolveKey), ['/x-page.zb', '/x-shell.zb']);
+  const filesFor = async (key) => {
+    const files = {};
+    const visit = (k) => { if (k in files || !(k in texts)) return; files[k] = texts[k]; for (const m of texts[k].matchAll(/import '\.\/([^']+)'/g)) visit(`/${m[1]}`); };
+    visit(key);
+    return files;
+  };
+  const verify = verifier(compiler, filesFor, async (key) => importersIn(texts, key, resolveKey));
+  // The component's own default turned from a list to text: fine for it, but its user passes a list.
+  await assert.rejects(verify('/x-list.zb', list, list.replace('items={[]}', 'items=""')), /stop \/x-page\.zb, which uses this file, compiling/);
+  assert.equal(await verify('/x-list.zb', list, list.replace('items={[]}', 'items={[0]}')), null);
+  // A file that already has an error: the edit goes through, with a note that it wasn't checked.
+  const broken = page.replace('{[1, 2]}', '"text"');
+  const note = await verifier(compiler, async () => ({ '/x-list.zb': list, '/x-page.zb': broken }))('/x-page.zb', broken, broken.replace('<x-page>', '<x-page data-x="1">'));
+  assert.match(note, /couldn't check this edit/);
+  // A byte-order mark doesn't hide an edit's error any more.
+  const bom = `${String.fromCharCode(0xfeff)}${page}`;
+  await assert.rejects(verifier(compiler, async () => ({ '/x-list.zb': list, '/x-page.zb': bom }))('/x-page.zb', bom, bom.replace('{[1, 2]}', '"three"')), /stop the file compiling/);
+});

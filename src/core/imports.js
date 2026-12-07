@@ -107,6 +107,28 @@ export function importSpecifiers(code) {
   return found;
 }
 
+/**
+ * The files that use component `key`, directly or through others, among `texts` (`.zb` files by
+ * key, e.g. `/pages/home.zb`): the files whose relative imports lead to it. `resolve(from, spec)`
+ * turns a relative specifier into a key.
+ */
+export function importersIn(texts, key, resolve) {
+  const users = new Map(); // imported key → keys that import it
+  for (const [from, text] of Object.entries(texts)) {
+    if (!/\.zb$/.test(from)) continue;
+    for (const { spec } of zbImports(text)) {
+      if (!/^\.{1,2}\//.test(spec) || !/\.zb(?:\.[jt]sx)?$/.test(spec)) continue;
+      const target = resolve(from, spec);
+      if (!users.has(target)) users.set(target, new Set());
+      users.get(target).add(from);
+    }
+  }
+  const found = new Set();
+  const visit = (k) => { for (const user of users.get(k) ?? []) if (!found.has(user) && user !== key) { found.add(user); visit(user); } };
+  visit(key);
+  return [...found].sort();
+}
+
 /** The imports of a `.zb` file's `<script>` blocks, with offsets in the whole file. */
 export function zbImports(text) {
   const doc = scan(text);

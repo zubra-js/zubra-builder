@@ -4,8 +4,8 @@
 
 ```sh
 npm run dev                                                           # the Builder, http://localhost:5173
-ZUBRA_DIR=../zubra ZUBRA_UI_DIR=../zubra-ui KIT_DIR=../kit npm test   # 50 Node tests
-npx playwright test                                                   # 58 browser tests
+ZUBRA_DIR=../zubra ZUBRA_UI_DIR=../zubra-ui KIT_DIR=../kit npm test   # 51 Node tests
+npx playwright test                                                   # 62 browser tests
 ```
 
 ## The acceptance test
@@ -67,9 +67,9 @@ No prop is read-only, because every Zubra UI default is text or a literal the Bu
 | Every Zubra UI component opens and runs | Opens all 100 from the picker. Each preview's bridge reports ready, the element is defined, its host is selected, and the page has no errors. |
 | Zubra UI by name | Editing `toggle-switch`'s label is a one-line change in the in-memory copy, the preview shows it, **Save as…** is offered, and undo restores it. |
 
-**Run counts,** after the sixth check (below):
-- the whole browser suite: 58 tests, 174 of 174 with `--repeat-each 3`;
-- the whole Node suite: 50 tests, with `ZUBRA_DIR` at an export of zubra `a12b622b` (`plan/evidence/b1-spikes.md` says how).
+**Run counts,** after the seventh check (below):
+- the whole browser suite: 62 tests, 186 of 186 with `--repeat-each 3`;
+- the whole Node suite: 51 tests, with `ZUBRA_DIR` at an export of zubra `a12b622b` (`plan/evidence/b1-spikes.md` says how).
 
 ## The MVP definition, item by item
 
@@ -248,6 +248,19 @@ The new tests are `e2e/mvp-check-6.spec.js` (5 browser tests) and two Node tests
 | low | **Two control characters on line 28 of this file.** A PowerShell string had turned a backtick-v into a vertical tab. | Rewritten. Docs are no longer written through expanding PowerShell strings, and a scan for control characters found no other. |
 | low | **PR #3's description said every fix has a failing test** | Reworded: every code fix has one; doc, config and test-only corrections are listed as such here |
 | low | **The acceptance test found imports with a regex** that the app had dropped | It uses `zbImports`, as the controller does. Still 451 of 451. |
+
+## The seventh check
+
+The same workflow ran against `8aeeb16`. It confirmed 6 findings and rejected none; all 6 are fixed. The new tests are `e2e/mvp-check-7.spec.js` (4 browser tests) and one Node test in `test/review.test.js`. With `src/` stashed, all 4 browser tests fail.
+
+| Severity | Finding | Fix |
+|---|---|---|
+| high | **A long inspector made the whole page scroll.** Zubra UI `copy-button`'s hidden status is absolutely placed, and with no containing block it stretched the page. Scrolling past the inspector's end then scrolled the Builder away; at 900×700 the window went blank. | The inspector pane is its own containing block (`position: relative`) |
+| medium | **Text typed but not committed went to the next tag picked.** If the next tag was alike, it was written there; if the next was a plain element, it was lost without a word. | Before the selection moves, the field is left, which commits it to the tag it was typed for. A field showing another tag shows that tag's value. |
+| medium | **Keyboard focus stayed on the old control after a click in the preview.** Escape did nothing, and the arrow keys worked the control that last had the focus. | A pointer pick always moves the focus to the preview's frame |
+| medium | **An edit to a component's default was checked only in its own file.** Its users could stop compiling (`items={[]}` to `items=""`). | The check also compiles every file that uses the component, directly or through others (`importersIn`, `src/core/imports.js`) |
+| medium | **The check couldn't see new errors in a file that already had one.** The compiler reports a file's first error only, and every file with a byte-order mark stopped at 1:1. | A leading mark is left out of the check. For a file that already has an error, the edit is written with a note that it couldn't be checked. |
+| low | **Double, right and middle clicks reached the component while picking** | They are kept from the page too |
 
 ## The roadmap's component mode: every variant, and how to use it
 

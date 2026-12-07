@@ -73,13 +73,14 @@ export class Workspace extends EventTarget {
     const edit = make(scan(before));
     const result = applyEdit(this.compiler, key, before, edit, { format: this.format });
     if (!result.changed) return { changed: false, formatted: false, before, after: before };
-    if (this.verify) await this.verify(key, before, result.text);
+    // A warning when the edit could not be checked (the file already has a compile error).
+    const warning = this.verify ? (await this.verify(key, before, result.text)) ?? null : null;
     await this.store.write(key, result.text, before);
     this.files.set(key, result.text);
     this.done.push({ key, before, after: result.text, label });
     this.undone.length = 0;
     this.#changed(key, 'edit');
-    return { changed: true, formatted: result.formatted, before, after: result.text };
+    return { changed: true, formatted: result.formatted, before, after: result.text, warning };
   }
 
   get canUndo() { return this.done.length > 0; }

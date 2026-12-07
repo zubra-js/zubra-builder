@@ -1,7 +1,7 @@
 // What a committed inspector control turns into: the edit for the tag the inspector showed. The
 // controller (main.js) runs these through Workspace.edit, and so does the acceptance test
 // (test/components.test.js): one code path. Pure, no DOM.
-import { EditRefused, addedErrors } from '../core/edit.js';
+import { EditRefused, addedErrors, compileErrors, errorsAdded } from '../core/edit.js';
 import { propEdit, resetEdit, valueFromInput } from '../core/props.js';
 import { elementAtPath } from '../core/scanner.js';
 
@@ -36,15 +36,29 @@ export function propCommit(target, name, input) {
 }
 
 /**
- * The Workspace's `verify` step: an edit may add no compile error to its file (the pipeline
- * already refuses one that wouldn't parse; this catches a value the compiler rejects, such as a
- * literal of the wrong kind for a prop). Errors the file already had don't count.
- * `filesFor(key)` gives the file and what it imports, by key.
+ * The Workspace's `verify` step: an edit may add no compile error, to its own file or to any file
+ * that uses it (a component's new default changes what its users may pass). The pipeline already
+ * refuses one that wouldn't parse; this catches a value the compiler rejects, such as a literal of
+ * the wrong kind for a prop. Errors a file already had don't count.
+ *
+ * - `filesFor(key)`: the file and what it imports, by key.
+ * - `importersOf(key)`: the keys of the files that import `key`, directly or not.
+ *
+ * Returns a warning (a string) when the edit couldn't be checked: the compiler reports only a
+ * file's first error, so in a file that already has one, a new error can't be seen.
  */
-export function verifier(compiler, filesFor) {
+export function verifier(compiler, filesFor, importersOf = async () => []) {
   return async (key, before, after) => {
-    const added = addedErrors(compiler, key, await filesFor(key), before, after);
+    const own = await filesFor(key);
+    const added = addedErrors(compiler, key, own, before, after);
     if (added.length) throw new EditRefused('the edit would stop the file compiling', added);
+    for (const user of await importersOf(key)) {
+      const files = await filesFor(user);
+      const broken = errorsAdded(compiler, user, { ...files, [key]: before }, { ...files, [key]: after });
+      if (broken.length) throw new EditRefused(`the edit would stop ${user}, which uses this file, compiling`, broken);
+    }
+    if (compileErrors(compiler, key, own, before).length) return `the Builder couldn't check this edit: ${key} already has a compile error, and the compiler reports only the first.`;
+    return null;
   };
 }
 
