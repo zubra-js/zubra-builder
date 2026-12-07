@@ -32,7 +32,9 @@ export function memoryStore(files, { name = 'memory', writable = true } = {}) {
     writable,
     async keys() { return [...held.keys()].filter((key) => COMPONENT_FILE.test(key)).sort(); },
     async read(key) {
-      if (!held.has(key)) throw new Error(`no file ${key}`);
+      // As the folder store fails (the File System Access API's NotFoundError): callers tell a file
+      // gone by the error's name, whichever store they read.
+      if (!held.has(key)) throw Object.assign(new Error(`no file ${key}`), { name: 'NotFoundError' });
       return held.get(key);
     },
     async write(key, text, expected) {
