@@ -17,7 +17,7 @@ export function findAttribute(src, element, name) {
  * Returns `{ edit: null, readOnly }` when the current value is an expression the Builder won't
  * replace.
  */
-export function setAttribute(doc, element, name, value, { useSite = false } = {}) {
+export function setAttribute(doc, element, name, value, { useSite = false, attribute = null } = {}) {
   const { src } = doc;
   const attr = findAttribute(src, element, name);
   if (attr) {
@@ -25,6 +25,12 @@ export function setAttribute(doc, element, name, value, { useSite = false } = {}
     if (current.kind === 'expression') return { edit: null, readOnly: true };
     if ((current.kind === 'text' || current.kind === 'literal') && sameValue(current.value, value)) return { edit: null };
     const text = writeValue(value, current, { useSite });
+    // On a use site the compiler takes quoted text under any case of the name (`LABEL="Hi"`), but
+    // a `{…}` value only under the prop's own attribute name: write that name with it.
+    const written = src.slice(attr.name.start, attr.name.end);
+    if (useSite && attribute && text.startsWith('{') && written !== attribute && asciiLower(written) === asciiLower(attribute)) {
+      return { edit: { start: attr.name.start, end: current.kind === 'none' ? attr.name.end : attr.value.end, text: `${attribute}=${text}`, region: tagRegion(element) } };
+    }
     if (current.kind === 'none') return { edit: { start: attr.name.end, end: attr.name.end, text: `=${text}`, region: tagRegion(element) } };
     return { edit: { start: attr.value.start, end: attr.value.end, text, region: tagRegion(element) } };
   }
@@ -35,7 +41,11 @@ export function setAttribute(doc, element, name, value, { useSite = false } = {}
 export function removeAttribute(doc, element, name) {
   const attr = findAttribute(doc.src, element, name);
   if (!attr) return null;
-  return { start: attr.wsBefore.start, end: attr.end, text: '', region: tagRegion(element) };
+  // `label="1"tone="2"`: with nothing between it and the next attribute, the space before it is
+  // what keeps the next one apart from the name before.
+  const next = doc.src[attr.end] ?? '';
+  const keep = next !== '' && !/[\s>/]/.test(next) ? ' ' : '';
+  return { start: attr.wsBefore.start, end: attr.end, text: keep, region: tagRegion(element) };
 }
 
 /** The edit that adds `text` (a whole attribute, `name="v"`) to an element's open tag. */
@@ -87,7 +97,10 @@ export function applyEdit(compiler, path, text, edit, { format = 'if-clean' } = 
       throw new EditRefused('the edit would leave the file unreadable', error.diagnostics);
     }
     if (layout) {
-      next = next.slice(0, layout.start) + layout.text + next.slice(layout.end);
+      // fmt keeps CRLF but writes LF in a file of lone CRs: the layout's line breaks are the file's.
+      const eol = lineEnding(text);
+      const laid = eol === '\n' ? layout.text : layout.text.replace(/\r\n|\r|\n/g, eol);
+      next = next.slice(0, layout.start) + laid + next.slice(layout.end);
       formatted = true;
     }
   }
@@ -96,6 +109,41 @@ export function applyEdit(compiler, path, text, edit, { format = 'if-clean' } = 
     if (!check.ok) throw new EditRefused('the edit would leave the file unreadable', check.diagnostics);
   }
   return { text: next, changed: next !== text, formatted };
+}
+
+/** A text's line ending, by its first line break: `'\r\n'`, `'\r'` or `'\n'`. */
+function lineEnding(text) {
+  const at = text.search(/\r\n|\r|\n/);
+  if (at < 0) return '\n';
+  return text[at] === '\n' ? '\n' : text[at + 1] === '\n' ? '\r\n' : '\r';
+}
+
+/**
+ * The compile errors file `key` has with `after` that it didn't have with `before`, given the
+ * other files it imports (`files`, by key). An edit that adds one would break the file: the
+ * controller refuses it (Workspace `verify`). Errors it already had don't count, so a file that
+ * didn't compile can still be edited.
+ */
+export function addedErrors(compiler, key, files, before, after) {
+  return errorsAdded(compiler, key, { ...files, [key]: before }, { ...files, [key]: after });
+}
+
+/**
+ * The compile errors file `key` has with the files `after` that it didn't have with `before`:
+ * also for a file that only uses the one that changed. A leading byte-order mark is left out of the
+ * check: the compiler refuses it at 1:1, which would hide every other error.
+ */
+export function errorsAdded(compiler, key, before, after) {
+  const had = new Set(compileErrors(compiler, key, before).map((d) => `${d.code} ${d.message}`));
+  return compileErrors(compiler, key, after).filter((d) => !had.has(`${d.code} ${d.message}`));
+}
+
+const BOM = String.fromCharCode(0xfeff);
+const withoutBom = (files) => Object.fromEntries(Object.entries(files).map(([k, text]) => [k, typeof text === 'string' && text.startsWith(BOM) ? text.slice(1) : text]));
+
+/** File `key`'s compile errors, given `files` (by key; `files[key]` is its text, or pass `text`). */
+export function compileErrors(compiler, key, files, text = files[key]) {
+  return (compiler.compileJs(key, withoutBom({ ...files, [key]: text })).diagnostics ?? []).filter((d) => (d.severity ?? 'error') === 'error');
 }
 
 export class EditRefused extends Error {

@@ -1,6 +1,6 @@
 # B1: the four spikes, measured
 
-*Run on 2026-12-06 on Windows 11, Node 26.13.0, with `@zubra/compiler` 6.0.6 (its `zubra.wasm`) and `@zubra/runtime` 6.0.6. Every number below is from a command in this file, and each command can be run again. Each corpus is the repository at the commit given in `plan/evidence/b0-confirmed.md`: zubra `a12b622b`, zubra-ui `8ee30e2`, kit `a4fcea5`.*
+*Run on 2026-12-06 on Windows 11, Node 26.13.0, with `@zubra/compiler` 6.0.6 (its `zubra.wasm`) and `@zubra/runtime` 6.0.6. Every number below is from a command in this file, and each command can be run again. Each corpus is the repository at the commit given in `plan/evidence/b0-confirmed.md`: zubra `a12b622b`, zubra-ui `8ee30e2`, kit `a4fcea5`. The corpus numbers hold at those commits only; a checkout that has moved on gives other counts. An export works without touching your checkout: `mkdir zubra-a12b622b && git -C ../zubra archive a12b622b | tar -x -C zubra-a12b622b`, then `ZUBRA_DIR=zubra-a12b622b`.*
 
 The commands:
 
@@ -56,7 +56,10 @@ Steps 3 and 4 also assert that the forward edit changed no line outside the edit
 
 **What was refused, and why:**
 - **Probe attributes the compiler rejects:** on `<script>` (ZB1004), on `<style>` (ZB1003), and on `zb-*` directives (ZB2009).
-- **22 edits of `lang="ts"`** on a `<script>`.
+- **One probe attribute on a component host whose props are declared** (zubra, ZB4015: `dataBuilderProbe` isn't in `interface Props`).
+- **25 edits of `lang="ts"`** on a `<script>` (22 in zubra-ui, 3 in zubra).
+
+(Counted from `refusedBy` in `test-results/corpus.json`, rerun with `ZUBRA_DIR` at an export of zubra `a12b622b`.)
 
 In every case the pipeline refused an edit that would have left the file unreadable, and wrote nothing.
 
@@ -217,13 +220,15 @@ From inside the preview frame, as a component's script would try it:
 | `import()` with `%2e%2e` traversal under `/__preview/vendor/` | blocked |
 | `fetch` to another site | blocked (`connect-src 'none'`) |
 | `parent.document`, `parent.zubraBuilder`, `localStorage` | blocked |
-| `import()` of `/__preview/runtime/index.js` | reached (the one thing it may load) |
+| `import()` of `/__preview/runtime/index.js` | reached (it may load the Builder's `/__preview/` files: the runtime, the theme and the vendor packages) |
 
 **Two more checks:**
 - A `select` message with a guessed channel, or naming an offset that isn't an element, changes nothing.
 - A preview that navigates to `about:blank` is no longer listened to.
 
-## Test totals on this branch
+## Test totals at the B1 commit (`6b051d3`)
+
+B2 adds to both suites; its totals are in `plan/evidence/b2-component-mode.md`.
 
 - `npm test`: 30 Node tests pass (`agreement`, `core`, `corpus`, `review`, `spikes`).
 - `npx playwright test`: 7 browser tests pass (`spikes`, `security`), and 14 of 14 with `--repeat-each 2`.

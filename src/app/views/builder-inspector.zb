@@ -1,0 +1,74 @@
+<!--
+  The Builder's inspector: the selected tag, where it is written, and one Zubra UI control per
+  prop. It only shows and reports; the Builder decides what a change means (src/app/main.js).
+  Below them, how to use the opened component: a snippet and, for Zubra UI, the command that adds it.
+  @fires propedit - A prop's control was committed; `detail` is `{ name, input }`, the control's raw value.
+  @fires propreset - A prop's Reset was pressed; `detail` is the prop's name.
+  @fires selectpath - A tag in the trail was pressed; `detail` is its path in the file (indexes from the root).
+-->
+<script>
+  import { emit } from '@zubra/runtime'
+  import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/copy-button.zb'
+  import 'zubra-ui/components/select-field.zb'
+  import 'zubra-ui/components/text-field.zb'
+  import 'zubra-ui/components/toggle-switch.zb'
+
+  const commit = (name, input) => emit('propedit', { name, input })
+</script>
+<style>
+  :host { display: block; }
+  h2 { margin: 0.25rem 0; font-size: 1rem; font-family: ui-monospace, monospace; }
+  .where { margin: 0 0 1rem; color: var(--muted-foreground); font-size: 0.85rem; overflow-wrap: anywhere; }
+  .props { display: grid; gap: 0.9rem; }
+  .prop { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 0.5rem; }
+  .note { margin: 0; color: var(--muted-foreground); }
+  .usage { display: grid; gap: 0.5rem; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+  .usage h3 { margin: 0; font-size: 0.95rem; }
+  .usage p { margin: 0; color: var(--muted-foreground); font-size: 0.85rem; }
+  .usage pre { margin: 0; padding: 0.6rem 0.75rem; overflow-x: auto; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--muted); font: 0.8rem/1.45 ui-monospace, monospace; white-space: pre; }
+  .usage copy-button { justify-self: start; }
+  .install { display: grid; gap: 0.5rem; }
+  .trail { display: flex; flex-wrap: wrap; gap: 0.15rem; margin: 0 0 0.35rem; font-family: ui-monospace, monospace; }
+  .install pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<builder-inspector heading="Nothing selected" location="Click an element in the preview." file="" line={0} tag="" rows={[]} note="" trail={[]} usage="" install="" usage-from="">
+  <nav zb-if={trail.length > 1} id="trail" class="trail" aria-label="The selected tag and the tags around it">
+    <zb-each items={trail} as="step" key={step.id}>
+      <action-button variant="ghost" size="sm" data-trail={step.label} disabled={step.current} onclick={() => emit('selectpath', step.path)}>{step.label}</action-button>
+    </zb-each>
+  </nav>
+  <h2 id="selected">{heading}</h2>
+  <p id="where" class="where" data-file={file || null} data-line={line ? String(line) : null}>{location}</p>
+  <div id="props" class="props" data-for={tag || null}>
+    <p zb-if={note} class="note">{note}</p>
+    <zb-each items={rows} as="row" key={row.name}>
+      <div class="prop" data-prop={row.name} data-control={row.control} data-state={row.state}>
+        <zb-switch value={row.control}>
+          <zb-case is="choice">
+            <select-field label={row.name} description={row.description} options={row.choices} value={row.value} disabled={!row.editable} onvaluechange={(event) => commit(row.name, event.detail)}></select-field>
+          </zb-case>
+          <zb-case is="boolean">
+            <toggle-switch label={row.name} description={row.description} checked={row.value} disabled={!row.editable} oncheckedchange={(event) => commit(row.name, event.detail)}></toggle-switch>
+          </zb-case>
+          <zb-else>
+            <!-- Committed when the field is left or Enter is pressed (the input's own change), not on every keystroke: one edit, one undo step. -->
+            <text-field label={row.name} description={row.description} value={row.value} type={row.inputType} rows={row.lines} error={row.error} disabled={!row.editable} onchange={(event) => commit(row.name, event.target.value)}></text-field>
+          </zb-else>
+        </zb-switch>
+        <action-button zb-if={row.resettable} variant="ghost" size="sm" label="Remove {row.name}, back to its default" data-reset={row.name} onclick={() => emit('propreset', row.name)}>Reset</action-button>
+      </div>
+    </zb-each>
+  </div>
+  <section zb-if={usage} id="usage" class="usage" aria-label="Use it">
+    <h3>Use it</h3>
+    <div zb-if={install} class="install">
+      <p>Add it to a project:</p>
+      <pre id="install">{install}</pre>
+      <copy-button value={install} label="Copy command"></copy-button>
+    </div>
+    <p>{usageFrom}</p>
+    <pre id="snippet">{usage}</pre>
+    <copy-button value={usage} label="Copy snippet"></copy-button>
+  </section>
+</builder-inspector>

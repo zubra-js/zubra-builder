@@ -3,6 +3,7 @@
 // `Workspace.edit`, `undo` and `redo`, so what the tests check is what the UI does.
 import { applyEdit } from './edit.js';
 import { scan } from './scanner.js';
+import { Conflict } from './stores.js';
 
 export class Workspace extends EventTarget {
   /**
@@ -11,11 +12,14 @@ export class Workspace extends EventTarget {
    * @param {Store} options.store where the files live (stores.js)
    * @param {'if-clean' | 'always' | 'never'} [options.format] when edited lines are laid out
    */
-  constructor({ compiler, store, format = 'if-clean' }) {
+  constructor({ compiler, store, format = 'if-clean', verify = null }) {
     super();
     this.compiler = compiler;
     this.store = store;
     this.format = format;
+    // `verify(key, before, after)`, before an edit is written: throws EditRefused to refuse it
+    // (the controller checks that the edit adds no compile error).
+    this.verify = verify;
     this.files = new Map();
     this.done = [];
     this.undone = [];
@@ -69,12 +73,14 @@ export class Workspace extends EventTarget {
     const edit = make(scan(before));
     const result = applyEdit(this.compiler, key, before, edit, { format: this.format });
     if (!result.changed) return { changed: false, formatted: false, before, after: before };
+    // A warning when the edit could not be checked (the file already has a compile error).
+    const warning = this.verify ? (await this.verify(key, before, result.text)) ?? null : null;
     await this.store.write(key, result.text, before);
     this.files.set(key, result.text);
     this.done.push({ key, before, after: result.text, label });
     this.undone.length = 0;
     this.#changed(key, 'edit');
-    return { changed: true, formatted: result.formatted, before, after: result.text };
+    return { changed: true, formatted: result.formatted, before, after: result.text, warning };
   }
 
   get canUndo() { return this.done.length > 0; }
@@ -88,11 +94,31 @@ export class Workspace extends EventTarget {
   async #undo() {
     const step = this.done.at(-1);
     if (!step) return null;
-    await this.store.write(step.key, step.before, step.after);
+    await this.#writeBack(step, step.before, step.after);
     this.files.set(step.key, step.before);
     this.undone.push(this.done.pop());
     this.#changed(step.key, 'undo');
     return step;
+  }
+
+  /**
+   * Write a history step's text back. A file another editor changed is a Conflict (the caller
+   * reloads it). One that can't be written at all (deleted, renamed, no longer UTF-8) would leave
+   * the step on top for good: its history is dropped, and the error says which file (`key`).
+   */
+  async #writeBack(step, text, expected) {
+    try {
+      await this.store.write(step.key, text, expected);
+    } catch (error) {
+      if (!(error instanceof Conflict)) {
+        this.files.delete(step.key);
+        this.done = this.done.filter((s) => s.key !== step.key);
+        this.undone = this.undone.filter((s) => s.key !== step.key);
+        this.#changed(step.key, 'gone');
+        if (error && typeof error === 'object') error.key = step.key;
+      }
+      throw error;
+    }
   }
 
   /** Make the last undone edit again. Returns the step, or null. */
@@ -103,11 +129,39 @@ export class Workspace extends EventTarget {
   async #redo() {
     const step = this.undone.at(-1);
     if (!step) return null;
-    await this.store.write(step.key, step.after, step.before);
+    await this.#writeBack(step, step.after, step.before);
     this.files.set(step.key, step.after);
     this.done.push(this.undone.pop());
     this.#changed(step.key, 'redo');
     return step;
+  }
+
+  /**
+   * Re-read a held file. If another editor changed it, take its new text and drop its history
+   * (those steps no longer apply). Returns whether it had changed: `true`, `false`, or `'gone'`
+   * if it was deleted or renamed (it is forgotten, with its history).
+   */
+  sync(key) {
+    return this.serial(async () => {
+      if (!this.files.has(key)) return false;
+      let now;
+      try {
+        now = await this.store.read(key);
+      } catch (error) {
+        if (error?.name !== 'NotFoundError') throw error;
+        this.files.delete(key);
+        this.done = this.done.filter((step) => step.key !== key);
+        this.undone = this.undone.filter((step) => step.key !== key);
+        this.#changed(key, 'gone');
+        return 'gone';
+      }
+      if (now === this.files.get(key)) return false;
+      this.files.set(key, now);
+      this.done = this.done.filter((step) => step.key !== key);
+      this.undone = this.undone.filter((step) => step.key !== key);
+      this.#changed(key, 'outside');
+      return true;
+    });
   }
 
   /** Forget the held copy of a file (it changed outside the Builder) and its history. */

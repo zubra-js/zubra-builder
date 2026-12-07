@@ -30,6 +30,20 @@ export function emptyDefaults(doc) {
   return empty;
 }
 
+/** A demo value that names a file of Zubra UI's site (`gallery/gallery.json`): not in the package, so not in the preview. */
+const siteFile = (value) => typeof value === 'string' && /^(?![a-z]+:|\/)[^\s]+\.json$/i.test(value);
+
+/**
+ * A placeholder photo, served by the Builder (`/__preview/demo/`, src/preview/demo/). Not a `data:`
+ * URL: the runtime only binds relative, http(s), mailto and tel URLs to `src`.
+ */
+const photo = (n, width, height) => ({ src: `/__preview/demo/photo-${n}.svg`, alt: `Sample photo ${n}`, width, height, caption: `Sample photo ${n}` });
+
+/** Demo content the Builder adds where Zubra UI's demo needs a file of its site. */
+const BUILDER_DEMOS = {
+  'image-gallery': { props: { items: [photo(1, 640, 420), photo(2, 420, 560), photo(3, 600, 400), photo(4, 480, 480)] } },
+};
+
 /**
  * The preview instance for the component in `doc`: `{ tag, at, attrs, props, html, opener,
  * trigger }`. `demo` is Zubra UI's demo for that tag (site/demos.js), or undefined.
@@ -39,8 +53,9 @@ export function instanceFor(doc, demo, fileIndex = 0) {
   const at = `${fileIndex}:${doc.host?.start ?? 0}`;
   if (!demo) return { tag, at, attrs: {}, props: {}, html: '' };
   const empty = emptyDefaults(doc);
-  const attrs = Object.fromEntries(Object.entries(demo.attrs ?? {}).filter(([name]) => empty.has(kebab(name))));
-  const props = Object.fromEntries(Object.entries(demo.props ?? {}).filter(([name]) => empty.has(kebab(name))));
+  const extra = BUILDER_DEMOS[tag] ?? {};
+  const attrs = Object.fromEntries(Object.entries(demo.attrs ?? {}).filter(([name, value]) => empty.has(kebab(name)) && !siteFile(value)));
+  const props = Object.fromEntries(Object.entries({ ...demo.props, ...extra.props }).filter(([name]) => empty.has(kebab(name))));
   return {
     tag,
     at,

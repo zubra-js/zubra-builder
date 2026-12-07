@@ -10,6 +10,7 @@
 //   index>:<offset>"`, its offset in the real file. The file on disk is never changed.
 // - The document has its own Content Security Policy and talks to the Builder only through
 //   `postMessage` (bridge.js; plan/decisions/0001, decision 5).
+import { importSpecifiers } from '../core/imports.js';
 import { scan } from '../core/scanner.js';
 import { bridge } from './bridge.js';
 
@@ -24,7 +25,7 @@ export const SOURCE_ATTRIBUTE = 'data-zb-at';
 export function instrument(src, index) {
   const doc = scan(src);
   const marks = doc.elements
-    .filter((element) => element !== doc.host && isUnder(element, doc.host) && !/^zb-/i.test(element.name))
+    .filter((element) => element !== doc.host && isUnder(element, doc.host) && !/^zb-/i.test(element.name) && !inRawText(element))
     .map((element) => ({ at: element.tag.nameRange.end, text: ` ${SOURCE_ATTRIBUTE}="${index}:${element.start}"` }))
     .sort((a, b) => b.at - a.at);
   let out = src;
@@ -32,13 +33,29 @@ export function instrument(src, index) {
   return out;
 }
 
+/**
+ * Elements whose content HTML reads as text: what looks like a tag inside one is text, so a mark
+ * there would show up in the page (and can't be clicked anyway).
+ */
+const RAW_TEXT = new Set(['textarea', 'title', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+const inRawText = (element) => {
+  for (let e = element.parent; e; e = e.parent) if (RAW_TEXT.has(e.name.toLowerCase())) return true;
+  return false;
+};
+
 const isUnder = (element, host) => {
   for (let e = element.parent; e; e = e.parent) if (e === host) return true;
   return false;
 };
 
 /** The module path `join` uses for a file key: `/components/x.zb` → `components/x.js`. */
-const modulePath = (key) => key.replace(/^\//, '').replace(/\.zb$/, '.js');
+const modulePath = (key) => key.replace(/^\//, '').replace(/\.zb(?:\.[jt]sx)?$/, '.js');
+
+/** A JSX component (`.zb.tsx`, `.zb.jsx`): compiled and previewed, never scanned or edited. */
+export const isJsx = (key) => /\.zb\.[jt]sx$/.test(key);
+
+/** Whether `./x.js` in a compiled module is a component in `files` (`x.zb`, `x.zb.tsx`, `x.zb.jsx`). */
+const isComponentModule = (key, files) => key.endsWith('.js') && ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files);
 
 /** A key relative to another: `('/components/a.zb', '../lib/b.js')` → `/lib/b.js`. */
 export function resolveKey(from, spec) {
@@ -50,11 +67,13 @@ export function resolveKey(from, spec) {
   return parts.join('/');
 }
 
-/** Static imports and re-exports with a relative specifier, as `[statement, specifier]`. */
-const RELATIVE = /\b(?:import\s*|(?:import|export)\s[^;'"]*?\bfrom\s*)(["'])(\.{1,2}\/[^"']+)\1/g;
 
-/** The bare specifier a project's own `.js` module gets in the preview's import map. */
-export const localSpecifier = (key) => `@builder-local${key}`;
+/**
+ * The bare specifier a project's own `.js` module gets in the preview's import map. A package's
+ * script (`mypkg/helper.js`, from node_modules) gets its own prefix: it is never the folder's
+ * `/mypkg/helper.js`.
+ */
+export const localSpecifier = (key) => (key.startsWith('/') ? `@builder-local${key}` : `@builder-package/${key}`);
 
 /**
  * The relative `.js` modules a set of compiled modules import, from the workspace's other files
@@ -65,18 +84,25 @@ export const localSpecifier = (key) => `@builder-local${key}`;
 export function localImports(modules, files, extras) {
   const locals = {};
   const missing = [];
-  const rewrite = (code, from) => code.replace(RELATIVE, (statement, quote, spec) => {
-    const key = resolveKey(from, spec);
-    // `./x.js` from a `.zb` import: join merges it.
-    if (key.endsWith('.js') && key.replace(/\.js$/, '.zb') in files) return statement;
-    if (!(key in extras)) { missing.push({ key: from, spec }); return statement; }
-    if (!(localSpecifier(key) in locals)) {
-      locals[localSpecifier(key)] = '';
-      locals[localSpecifier(key)] = rewrite(extras[key], key);
+  // The module's real static imports with a relative specifier (src/core/imports.js: not ones in
+  // comments or strings), rewritten by position, last first.
+  const rewrite = (code, from) => {
+    let out = code;
+    for (const { spec, start, end } of importSpecifiers(code).filter(({ spec }) => /^\.{1,2}\//.test(spec)).reverse()) {
+      const key = resolveKey(from, spec);
+      // `./x.js` from a `.zb` import: join merges it.
+      if (isComponentModule(key, files)) continue;
+      if (!(key in extras)) { missing.push({ key: from, spec }); continue; }
+      if (!(localSpecifier(key) in locals)) {
+        locals[localSpecifier(key)] = '';
+        locals[localSpecifier(key)] = rewrite(extras[key], key);
+      }
+      out = `${out.slice(0, start)}${JSON.stringify(localSpecifier(key))}${out.slice(end)}`;
     }
-    return statement.replace(`${quote}${spec}${quote}`, `${quote}${localSpecifier(key)}${quote}`);
-  });
-  return { modules: modules.map((module) => ({ ...module, code: rewrite(module.code, `/${module.path.replace(/\.js$/, '.zb')}`) })), locals, missing };
+    return out;
+  };
+  // Each module's imports resolve from its own file's key (a package's has no leading slash).
+  return { modules: modules.map((module) => ({ ...module, code: rewrite(module.code, module.key ?? `/${module.path.replace(/\.js$/, '.zb')}`) })), locals, missing };
 }
 
 /**
@@ -87,7 +113,7 @@ export function localImports(modules, files, extras) {
  */
 export function compilePreview(compiler, files, entry, extras = {}) {
   const keys = [entry, ...Object.keys(files).filter((key) => key !== entry)];
-  const marked = Object.fromEntries(keys.map((key, index) => [key, instrument(files[key], index)]));
+  const marked = Object.fromEntries(keys.map((key, index) => [key, isJsx(key) ? files[key] : instrument(files[key], index)]));
   const compiled = [];
   const instrumented = [];
   for (const key of keys) {
@@ -99,7 +125,7 @@ export function compilePreview(compiler, files, entry, extras = {}) {
       response = compiler.compileJs(key, plain, { devtools: true, clientOnly: true });
     }
     if (!response.ok) return { ok: false, keys, modules: [], locals: {}, instrumented, diagnostics: (response.diagnostics ?? []).map((d) => ({ ...d, file: d.file ?? key })) };
-    compiled.push({ path: modulePath(key), code: response.output });
+    compiled.push({ key, path: modulePath(key), code: response.output });
   }
   const { modules, locals, missing } = localImports(compiled, files, extras);
   if (missing.length) {
@@ -115,12 +141,16 @@ export function compilePreview(compiler, files, entry, extras = {}) {
  * imports between them dropped (they only define elements).
  */
 export function previewModules(compiler, modules) {
-  const joined = compiler.join('__builder/preview.js', modules);
-  if (joined.ok) return [joined.output];
+  // A package's component is merged too (its path is its specifier, `zubra-ui/components/x.js`),
+  // but join keeps a bare import of it: drop that, as join drops the relative ones.
+  const merged = new Set(modules.map(({ path }) => path));
+  const dropMerged = (code) => code.replace(/^import\s+["']([^"'.][^"']*\.js)["'];?[ \t]*$/gm, (line, spec) => (merged.has(spec) ? '' : line));
+  const joined = compiler.join('__builder/preview.js', modules.map(({ path, code }) => ({ path, code })));
+  if (joined.ok) return [dropMerged(joined.output)];
   return modules
     .slice()
     .reverse()
-    .map(({ code }) => code.replace(/^import\s+["']\.\.?\/[^"']+\.js["'];?[ \t]*$/gm, ''));
+    .map(({ code }) => dropMerged(code.replace(/^import\s+["']\.\.?\/[^"']+\.js["'];?[ \t]*$/gm, '')));
 }
 
 /** A module as a `data:` URL: no escaping of its text for an inline script. */
@@ -136,32 +166,49 @@ const escapeAttr = (text) => String(text).replace(/&/g, '&amp;').replace(/"/g, '
  * @param {object} options
  * @param {string[]} options.modules the preview's modules, in order (previewModules)
  * @param {object} [options.locals] the project's own `.js` modules, by bare specifier
- * @param {object} options.instance what to render: `{ tag, at, attrs, props, html, opener, trigger }`
+ * @param {object} options.instance what to render: `{ tag, at, attrs, props, html, opener, trigger,
+ *   variants }`. `variants`, when given, is `[{ name, values }]`: the preview adds an instance per
+ *   value, with that prop set (an empty list says the component has none).
  * @param {object} options.assets `{ origin, runtime: { specifier: url }, styles: [url], imports: { specifier: url } }`
  * @param {string} options.channel a token the bridge puts on every message
  */
 export function previewDocument({ modules, locals = {}, instance, assets, channel }) {
-  const { origin } = assets;
+  // Nothing from the network beyond the Builder's own /__preview/ files (a path source: the rest
+  // of the dev server, the Builder's source among it, isn't allowed), and nothing elsewhere: an
+  // image URL could carry what the project's code read out to any server.
+  const own = `${assets.origin}/__preview/`;
   const csp = [
     "default-src 'none'",
-    `script-src 'unsafe-inline' data: ${origin}`,
-    `style-src 'unsafe-inline' ${origin}`,
-    `img-src ${origin} data: blob: https:`,
-    `font-src ${origin} data:`,
-    `media-src ${origin} data: blob:`,
+    `script-src 'unsafe-inline' data: ${own}`,
+    `style-src 'unsafe-inline' ${own}`,
+    `img-src ${own} data: blob:`,
+    `font-src ${own} data:`,
+    `media-src ${own} data: blob:`,
     "connect-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
   ].join('; ');
   const imports = { ...assets.runtime, ...assets.imports, ...Object.fromEntries(Object.entries(locals).map(([specifier, code]) => [specifier, dataUrl(code)])) };
-  const attrs = Object.entries(instance.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeAttr(value)}"`).join('');
-  const opener = instance.opener ? `<button type="button" data-zb-open>${escapeAttr(instance.opener.label ?? 'Open')}</button>` : '';
+  // A variant's `name` is its own: native radios (radio-group) with one name join one group across
+  // every instance on the page, and only one of them could show its value.
+  const attrsFor = (variant) => Object.entries(instance.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeAttr(variant !== null && name === 'name' ? `${value}-v${variant}` : value)}"`).join('');
+  const attrs = attrsFor(null);
+  const opener = instance.opener ? `<button type="button" data-zb-open="">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : '';
   const trigger = instance.trigger ? `<button type="button" data-zb-trigger>${escapeAttr(instance.trigger.label ?? 'Show')}</button>` : '';
+  // Every variant: one more instance per value of each prop with a fixed set of values, each
+  // marked as the component itself (a click on any of them selects it).
+  const variants = (instance.variants ?? []).flatMap(({ name, values }) => values.map((value) => ({ name, value })));
+  const element = (extra, variant = null) => `<${instance.tag}${extra} data-zb-at="${escapeAttr(instance.at)}"${attrsFor(variant)}>${instance.html ?? ''}</${instance.tag}>`;
+  let index = 0;
+  const gallery = !instance.variants ? ''
+    : !instance.variants.length ? `<p class="variants-none" data-zb-variants>&lt;${instance.tag}&gt; has no variants: none of its props has a fixed set of values.</p>`
+    : `<div class="variants" data-zb-variants>${instance.variants.map(({ name, values }) => `<section><h2>${escapeAttr(name)}</h2><div class="variant-row">${values.map((value) => `<figure>${instance.opener ? `<button type="button" data-zb-open="${index}">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : ''}${element(` data-zb-variant="${index}"`, index++)}<figcaption>${escapeAttr(value === '' ? '(empty)' : value)}</figcaption></figure>`).join('')}</div></section>`).join('')}</div>`;
   const setup = {
     tag: instance.tag,
     props: instance.props ?? {},
     opener: Boolean(instance.opener),
     trigger: instance.trigger ? { event: instance.trigger.event, detail: instance.trigger.detail ?? null } : null,
+    variants,
   };
   return `<!doctype html>
 <html lang="en">
@@ -174,13 +221,18 @@ ${(assets.styles ?? []).map((href) => `<link rel="stylesheet" href="${escapeAttr
   html, body { margin: 0; min-height: 100%; background: var(--background, #fff); color: var(--foreground, #111); font-family: ui-sans-serif, system-ui, sans-serif; }
   body { padding: 1rem; box-sizing: border-box; }
   .stage { min-height: calc(100vh - 2rem); box-sizing: border-box; }
-  html[data-zb-picking] [data-zb-at]:hover, html[data-zb-picking] [data-zb-instance]:hover { outline: 1px dashed #6366f1; outline-offset: 1px; }
+  html[data-zb-picking] [data-zb-hover] { outline: 1px dashed #6366f1; outline-offset: 1px; }
+  .variants { display: grid; gap: 1.25rem; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px dashed #d4d4d8; }
+  .variants h2 { margin: 0 0 0.5rem; font: 600 0.8rem ui-monospace, monospace; color: #71717a; }
+  .variant-row { display: flex; flex-wrap: wrap; gap: 1rem 1.5rem; align-items: start; }
+  .variant-row figure { margin: 0; display: grid; gap: 0.35rem; justify-items: start; }
+  .variant-row figcaption, .variants-none { font: 0.75rem ui-monospace, monospace; color: #71717a; }
 </style>
 <script type="importmap">${inlineJson({ imports })}</script>
 <script>(${bridge.toString()})(${inlineJson({ channel, setup })});</script>
 </head>
 <body>
-<div class="stage" data-preview>${opener}${trigger}<${instance.tag} data-zb-instance data-zb-at="${escapeAttr(instance.at)}"${attrs}>${instance.html ?? ''}</${instance.tag}></div>
+<div class="stage" data-preview>${opener}${trigger}${element(' data-zb-instance')}${gallery}</div>
 ${modules.map((code) => `<script type="module" src="${escapeAttr(dataUrl(code))}"></script>`).join('\n')}
 </body>
 </html>`;

@@ -34,6 +34,22 @@ The Builder doesn't change `zubra` or `zubra-ui` itself. Each item here says wha
 
 `src/request.rs:586-589` says "expected compile, check, format or convert". The API also takes `formatRange`, `refactor`, `load`, `join`, `minify`, `virtual`, `typescript`, `cli` and `help`.
 
+### Z5. Accept a file that starts with a byte-order mark
+
+**Needed:** the parser skips a leading U+FEFF, as editors and Node do.
+
+**Why:** a `.zb` saved "UTF-8 with BOM" (Windows editors offer it) doesn't compile. `@zubra/compiler` 6.0.6 on `<BOM><x-a label="hi">…</x-a>` answers `1:1 ZB1002 expected the component's host element`. The user sees a file that looks right and a message about a missing host. (The second MVP check found it; `zubra check` rejects it the same way.)
+
+**Workaround here:** the Builder keeps the mark (it never rewrites what it didn't mean to), and says why there's no preview: "It starts with a byte-order mark, which the compiler doesn't accept" (`e2e/mvp-check-2.spec.js`). The location it shows doesn't count the mark as a column.
+
+### Z6. `join` keeps a bare import of a package module it merged
+
+**Needed:** when `join` merges a module whose path is a package specifier (`zubra-ui/components/action-button.js`), it drops the importer's `import "zubra-ui/components/action-button.js"`, as it does for a relative one.
+
+**Why:** joining `x-page.js` (which imports `zubra-ui/components/action-button.zb`) with that component answers `ok`, yet the output still has `import "zubra-ui/components/action-button.js";`. In a browser that import fails ("Failed to resolve module specifier"); with a bundler it would load the component a second time.
+
+**Workaround here:** `previewModules` (`src/preview/build.js`) removes a bare import that names a module in the join.
+
 ## zubra-ui
 
 ### U1. Run `zubra fmt` once, and check it in CI

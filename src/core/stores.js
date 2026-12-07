@@ -1,6 +1,6 @@
-// Where a workspace's files live. A store lists `.zb` files by key (a POSIX path from the store's
-// root, with a leading `/`), reads them, and writes them only if they still hold what the Builder
-// last read: a file changed by another editor is never overwritten.
+// Where a workspace's files live. A store lists component files by key (a POSIX path from the
+// store's root, with a leading `/`), reads them, and writes them only if they still hold what the
+// Builder last read: a file changed by another editor is never overwritten.
 //
 // interface Store {
 //   name: string; writable: boolean;
@@ -8,6 +8,9 @@
 //   read(key): Promise<string>;
 //   write(key, text, expected): Promise<void>;   // throws a Conflict if the file isn't `expected`
 // }
+
+/** Component files: `.zb`, and JSX components (`.zb.tsx`, `.zb.jsx`), which the Builder previews but never edits. */
+export const COMPONENT_FILE = /\.zb(?:\.[jt]sx)?$/;
 
 export class Conflict extends Error {
   constructor(key) {
@@ -24,7 +27,7 @@ export function memoryStore(files, { name = 'memory', writable = true } = {}) {
   return {
     name,
     writable,
-    async keys() { return [...held.keys()].filter((key) => key.endsWith('.zb')).sort(); },
+    async keys() { return [...held.keys()].filter((key) => COMPONENT_FILE.test(key)).sort(); },
     async read(key) {
       if (!held.has(key)) throw new Error(`no file ${key}`);
       return held.get(key);
@@ -68,7 +71,7 @@ export function directoryStore(root) {
         for await (const [name, handle] of dir.entries()) {
           if (handle.kind === 'directory') {
             if (!name.startsWith('.') && !SKIP.has(name)) await walk(handle, `${prefix}${name}/`);
-          } else if (name.endsWith('.zb')) {
+          } else if (COMPONENT_FILE.test(name)) {
             handles.set(`${prefix}${name}`, handle);
             keys.push(`${prefix}${name}`);
           }

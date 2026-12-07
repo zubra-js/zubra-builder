@@ -41,9 +41,9 @@ The project folder. The Builder reads `.zb` (and the route, theme and package fi
 
 ### The edit model
 
-Every action in the interface becomes a range-based text edit on a `.zb` file, produced through the compiler's request API (the same channel as `format` and `refactor`), applied, then run through `zubra fmt`. The preview reloads from the saved file. Consequences:
+Every action in the interface becomes a range-based text edit on a `.zb` file. The edit is placed by the Builder's lossless scanner, which follows `zubra fmt`'s rules, because no request-API command edits an attribute (B0). The lines it touched are then run through the compiler's `formatRange`, if they were fmt-clean before the edit (decision 0001; open question Q1). The preview reloads from the saved file. Consequences:
 
-- **Round-trip fidelity is checked, not hoped for.** A test opens every `.zb` in `zubra`, `zubra-ui` and the kit, makes a no-op edit, and asserts the file is byte-identical (after `fmt`) and compiles to the same output. Same shape as `tests/format.rs` in `zubra`.
+- **Round-trip fidelity is checked, not hoped for.** A test opens every `.zb` in `zubra`, `zubra-ui` and the kit, makes a no-op edit, and asserts the file is byte-identical and compiles to the same output. Same shape as `tests/format.rs` in `zubra`.
 - **What the Builder edits:** host-tag attributes and props, slot content, adding, removing, moving and wrapping elements, `zb-if` and `zb-each` regions (structure and condition as text), the page's component tree, theme tokens, route and layout files, adding a kit block.
 - **What it preserves untouched:** `<script>` bodies, `<style>` bodies, expressions inside `{…}`, comments, JSX components (`.zb.tsx`, `.zb.jsx`, refused by the formatter too). They show as opaque blocks with **Open in editor**.
 - **Unknown is not an error.** A construct the Builder does not understand stays as written and is marked; it never blocks opening the project.

@@ -22,17 +22,56 @@ export function propsOf(declaration) {
     });
 }
 
-/** `"a" | "b" | ""` as `['a', 'b', '']`, or null if the type is anything else. */
+/**
+ * `"a" | "b" | ""` as `['a', 'b', '']`, or null if the type is anything else. Written as the
+ * author wrote it: either quote, `|` inside a value, a leading `|` (a union over several lines),
+ * and parentheses around the whole.
+ */
 export function unionOfStrings(type) {
-  const parts = type.split('|').map((part) => part.trim());
+  let text = type.trim();
+  while (/^\(.*\)$/s.test(text) && balanced(text.slice(1, -1))) text = text.slice(1, -1).trim();
+  const parts = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      current += c;
+      if (c === '\\') current += text[++i] ?? '';
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      current += c;
+    } else if (c === '|') {
+      parts.push(current.trim());
+      current = '';
+    } else current += c;
+  }
+  if (quote) return null;
+  parts.push(current.trim());
+  if (parts[0] === '') parts.shift(); // `| "a" | "b"`
   if (parts.length < 2) return null;
   const values = [];
   for (const part of parts) {
-    const parsed = /^"(?:[^"\\]|\\.)*"$/.test(part) ? parseLiteral(part) : { ok: false };
-    if (!parsed.ok) return null;
+    const parsed = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/s.test(part) ? parseLiteral(part) : { ok: false };
+    if (!parsed.ok || typeof parsed.value !== 'string') return null;
     values.push(parsed.value);
   }
   return values;
+}
+
+/** Whether every `(` in `text`, outside quotes, is closed in order. */
+function balanced(text) {
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === '\\') i++; else if (c === quote) quote = null; }
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return false;
+  }
+  return depth === 0;
 }
 
 /**
@@ -83,7 +122,7 @@ export function shownValue(prop, binding) {
 export function propEdit(doc, element, prop, value, { host }) {
   const binding = bindingOf(doc, element, prop, { host });
   if (!binding.editable) throw new Error(`${prop.name} can't be edited here: ${binding.reason}`);
-  return setAttribute(doc, element, binding.name, value, { useSite: !host }).edit;
+  return setAttribute(doc, element, binding.name, value, { useSite: !host, attribute: host ? null : prop.attribute }).edit;
 }
 
 /** The edit that removes `prop` from a tag that uses the component (back to its default). */

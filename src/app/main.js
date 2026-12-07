@@ -1,140 +1,248 @@
-// The Builder's page: open a component (by name, from Zubra UI) or a folder of `.zb` files, show
-// it running in a sandboxed preview, select an element there, edit its props, undo and redo.
-//
-// Everything that changes a file goes through `Workspace.edit` (src/core/workspace.js), the same
-// path the tests drive.
+// The Builder's controller. The page is two Zubra components, <builder-app> and
+// <builder-inspector> (src/app/views/), built from Zubra UI: they show what this module gives them
+// and report what the user does. This module owns the rest: the workspace (every change to a file
+// goes through Workspace.edit, the path the tests drive), the preview, and the selection.
 import 'zubra-ui/themes/default.css';
 import './app.css';
-import 'zubra-ui/components/action-button.zb';
-import 'zubra-ui/components/alert-banner.zb';
-import 'zubra-ui/components/empty-state.zb';
-import 'zubra-ui/components/select-field.zb';
-import 'zubra-ui/components/status-badge.zb';
-import 'zubra-ui/components/text-field.zb';
-import 'zubra-ui/components/toggle-switch.zb';
-import 'zubra-ui/components/tool-bar.zb';
-import 'zubra-ui/components/tree-view.zb';
+import './views/builder-app.zb';
 import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
 import { EditRefused } from '../core/edit.js';
-import { propEdit, propsOf, resetEdit } from '../core/props.js';
+import { importersIn, importSpecifiers, zbImports } from '../core/imports.js';
+import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
-import { Conflict, directoryStore, memoryStore } from '../core/stores.js';
+import { COMPONENT_FILE, Conflict, directoryStore, memoryStore } from '../core/stores.js';
 import { Workspace } from '../core/workspace.js';
-import { compilePreview, previewDocument, previewModules, resolveKey } from '../preview/build.js';
+import { compilePreview, isJsx, previewDocument, previewModules, resolveKey } from '../preview/build.js';
+import { propCommit, resetCommit, verifier } from './commit.js';
 import { loadCompiler } from './compiler.js';
-import { renderInspector } from './inspector.js';
+import { inspectorRows } from './inspector.js';
 import { instanceFor } from './instance.js';
+import { usageOf, variantsOf } from './usage.js';
 
-const $ = (selector) => document.querySelector(selector);
-const ui = {
-  component: $('#component'),
-  openFolder: $('#open-folder'),
-  undo: $('#undo'),
-  redo: $('#redo'),
-  picking: $('#picking'),
-  saveAs: $('#save-as'),
-  files: $('#files'),
-  filesPane: $('#files-pane'),
-  previewHost: $('#preview-host'),
-  status: $('#status'),
-  problems: $('#problems'),
-  selected: $('#selected'),
-  where: $('#where'),
-  props: $('#props'),
-  title: $('#title'),
-};
+const app = document.querySelector('builder-app');
 
 const state = {
   compiler: null,
   workspace: null,
+  library: null, // the Zubra UI workspace, kept while a folder is open
   mode: null, // 'library' | 'folder'
   entry: null,
   keys: [],
   selection: null, // { path }
   picking: true,
-  preview: null, // { frame, channel, keys, ready }
-  manifests: new Map(), // text → declaration
+  variants: false, // the preview also shows every variant of the component
+  preview: null, // { entry, frame, channel, keys, ready, files }
+  manifests: new Map(), // [key, text] → declaration
   devtools: null,
+  errors: {}, // prop name → message, for the selected tag
+  historyPressed: null, // { name, at }: the inspector field that had the focus when the pointer went down on Undo or Redo
+  inspecting: null, // { key, path, tag, props, host }: what the inspector's rows are for
+  refreshes: 0, // each refresh's number: one that a later refresh overtook does nothing
 };
 
-const IMPORT = /\bimport\s+(?:[^'";]*?\sfrom\s+)?['"]([^'"]+\.zb)['"]/g;
-/** Relative imports of script modules (not `.zb`) in a component's or module's text. */
-const SCRIPT_IMPORT = /\b(?:import\s*|(?:import|export)\s[^;'"]*?\bfrom\s*)['"](\.{1,2}\/[^'"]+\.m?js)['"]/g;
+/** The inspector, once <builder-app> has rendered it. */
+const inspector = () => app.querySelector('builder-inspector');
+const previewHost = () => app.querySelector('#preview-host');
+
+/**
+ * A file's import specifiers: a `.zb`'s `<script>` blocks, or a whole `.js` module. Comments and
+ * strings aren't imports (src/core/imports.js). A JSX component's imports are its own business.
+ */
+const importsOf = (key, text) => (isJsx(key) ? [] : /\.zb$/.test(key) ? zbImports(text) : importSpecifiers(text)).map((found) => found.spec);
+/** A component the specifier names (`./x.zb`, `pkg/x.zb.tsx`). */
+const isComponentSpec = (spec) => /\.zb(?:\.[jt]sx)?$/.test(spec);
+/** A relative script module (`./words.js`, `../lib/x.mjs`). */
+const isScriptSpec = (spec) => /^\.{1,2}\//.test(spec) && /\.m?js$/.test(spec);
 
 /** The `.js` and `.mjs` files the components import, followed transitively, by key. */
 async function scriptsFor(files) {
   const extras = {};
   const visit = async (from, text) => {
-    for (const match of text.matchAll(SCRIPT_IMPORT)) {
-      const key = resolveKey(from, match[1]);
-      if (key in extras || key.replace(/\.js$/, '.zb') in files) continue;
-      try {
-        extras[key] = await state.workspace.read(key);
-      } catch {
-        continue; // compilePreview reports it as a missing import
-      }
-      await visit(key, extras[key]);
+    for (const spec of importsOf(from, text).filter(isScriptSpec)) {
+      const key = resolveKey(from, spec);
+      if (key in extras || ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files)) continue;
+      // A package's own script is beside it in node_modules; the folder's file of the same path
+      // is another file.
+      // Read from the store each time, not the workspace's held copy: the Builder never edits a
+      // script, so another editor's change to it must show in the next preview.
+      const text = isPackageKey(key) ? await packageScript(key) : await state.workspace.store.read(key).catch(() => null);
+      if (text === null) continue; // compilePreview reports it as a missing import
+      extras[key] = text;
+      await visit(key, text);
     }
   };
   for (const [key, text] of Object.entries(files)) await visit(key, text);
   return extras;
 }
 
-/** The entry and every `.zb` it imports that the workspace has, by key. */
+/** A byte-order mark (U+FEFF), which the compiler doesn't accept at the start of a file. */
+const BOM = String.fromCharCode(0xfeff);
+
+/** A package's component (`zubra-ui/components/x.zb`): keyed by its specifier, as the compiler loads it. */
+const isPackageKey = (key) => !key.startsWith('/');
+
+/**
+ * A package's file, read for the preview only (never listed, edited or synced): from the opened
+ * folder's own `node_modules` first, as the project would build it; for Zubra UI, from the
+ * Builder's own copy when the folder has none installed. `null` if neither has it.
+ */
+async function packageFile(key) {
+  state.packages ??= new Map();
+  const id = `${state.mode}:${key}`;
+  if (state.packages.has(id)) return state.packages.get(id);
+  let text = null;
+  if (state.mode === 'folder') {
+    try { text = await state.workspace.store.read(`/node_modules/${key}`); } catch { /* not installed there */ }
+  }
+  const library = /^zubra-ui\/(components\/[^/]+\.zb)$/.exec(key);
+  if (text === null && library) {
+    text = librarySources[`/${library[1]}`] ?? null;
+    if (text !== null && state.mode === 'folder') status(`${key} isn't in this folder's node_modules: the preview uses the Builder's Zubra UI (${libraryCommit}).`);
+  }
+  state.packages.set(id, text);
+  return text;
+}
+
+/** A script beside a package's component (`mypkg/helper.js`): from the folder's node_modules only. */
+async function packageScript(key) {
+  if (state.mode !== 'folder') return null;
+  try { return await state.workspace.store.read(`/node_modules/${key}`); } catch { return null; }
+}
+
+/** Whether `key`, a component file not in the list, has been added to the folder; if so, list it. */
+async function added(key) {
+  if (state.mode !== 'folder' || !COMPONENT_FILE.test(key)) return false;
+  try {
+    await state.workspace.store.read(key);
+  } catch {
+    return false;
+  }
+  state.keys = [...new Set([...state.keys, key])].sort();
+  app.files = treeOf(state.keys);
+  return true;
+}
+
+/** The entry and every component it imports, by key: the workspace's files, and packages' components. */
 async function closure(entry) {
   const files = {};
   const known = new Set(state.keys);
   const visit = async (key) => {
-    if (key in files || !known.has(key)) return;
-    files[key] = await state.workspace.read(key);
-    for (const match of files[key].matchAll(IMPORT)) if (match[1].startsWith('.')) await visit(resolveKey(key, match[1]));
+    if (key in files) return;
+    if (isPackageKey(key)) {
+      const text = await packageFile(key);
+      if (text === null) return; // compilePreview reports the import
+      files[key] = text;
+    } else {
+      // An import of a file the Builder hasn't listed: one added since the folder was opened, if
+      // it is there now (it joins the list and the tree).
+      if (!known.has(key) && !(await added(key))) return;
+      try {
+        files[key] = await state.workspace.read(key);
+      } catch (error) {
+        // An import that can't be read (not UTF-8): compilePreview reports the import. The entry
+        // itself, or a file that is gone, goes to the caller.
+        if (key === entry || error?.name === 'NotFoundError') throw error;
+        return;
+      }
+    }
+    for (const spec of importsOf(key, files[key]).filter(isComponentSpec)) await visit(spec.startsWith('.') ? resolveKey(key, spec) : spec);
   };
   await visit(entry);
   return files;
 }
 
 function manifestOf(key, files) {
-  const text = files[key];
-  if (!state.manifests.has(text)) state.manifests.set(text, state.compiler.manifest(key, files).declaration);
-  return state.manifests.get(text);
+  if (!(key in files)) return null;
+  const id = JSON.stringify([key, files[key]]);
+  if (!state.manifests.has(id)) state.manifests.set(id, state.compiler.manifest(key, files).declaration);
+  return state.manifests.get(id);
 }
 
 function status(message, tone = 'neutral') {
-  ui.status.textContent = message;
-  ui.status.dataset.tone = tone;
-}
-
-function showProblems(diagnostics) {
-  if (!diagnostics?.length) { ui.problems.hidden = true; ui.problems.textContent = ''; return; }
-  ui.problems.hidden = false;
-  ui.problems.heading = 'The compiler refused the file';
-  ui.problems.textContent = diagnostics.map((d) => `${d.file ?? ''}:${d.line}:${d.column} ${d.code} ${d.message}`).join('\n');
+  app.status = message;
+  app.tone = tone;
 }
 
 function syncButtons() {
-  ui.undo.disabled = !state.workspace?.canUndo;
-  ui.redo.disabled = !state.workspace?.canRedo;
-  ui.saveAs.hidden = state.mode !== 'library';
+  app.canUndo = Boolean(state.workspace?.canUndo);
+  app.canRedo = Boolean(state.workspace?.canRedo);
+  app.library = state.mode === 'library';
 }
 
-/** Compile the entry and what it imports, and put it in a fresh sandboxed iframe. */
+function placeholder(heading, text) {
+  const note = document.createElement('empty-state');
+  note.heading = heading;
+  note.textContent = text;
+  previewHost().replaceChildren(note);
+}
+
+/**
+ * Compile the entry and what it imports, and put it in a fresh sandboxed iframe. A file deleted or
+ * renamed outside the Builder meanwhile: the folder is listed again, and the preview built from
+ * what is there.
+ */
 async function refresh() {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await render();
+    } catch (error) {
+      if (error?.name === 'NotFoundError' && state.mode === 'folder' && attempt === 0) {
+        await rescan();
+        continue;
+      }
+      state.preview = null;
+      placeholder('No preview', `The Builder couldn't build the preview of ${state.entry}: ${unreadable(error)}`);
+      status(`Couldn't preview ${state.entry}: ${unreadable(error)}`, 'danger');
+      syncButtons();
+      return;
+    }
+  }
+}
+
+async function render() {
+  if (!state.entry) return syncButtons();
+  const entry = state.entry;
+  const workspace = state.workspace;
+  // Reads take time (a folder is on disk): when another file was opened, or another refresh
+  // started, in the meantime, that refresh shows what is current and this one stops.
+  const number = ++state.refreshes;
+  const overtaken = () => number !== state.refreshes || state.entry !== entry || state.workspace !== workspace;
+  // Files another editor changed since the Builder read them: take their text as it is now.
+  let gone = false;
+  for (const key of Object.keys(await closure(entry))) {
+    if (isPackageKey(key)) continue;
+    const changed = await workspace.sync(key);
+    if (changed === 'gone') gone = true;
+    else if (changed) status(`${key} changed outside the Builder; it's shown as it is now.`);
+  }
+  if (gone) {
+    await rescan();
+    if (state.entry !== entry) return syncButtons();
+  }
   syncButtons();
-  if (!state.entry) return;
-  const files = await closure(state.entry);
-  const compiled = compilePreview(state.compiler, files, state.entry, await scriptsFor(files));
-  showProblems(compiled.ok ? [] : compiled.diagnostics);
-  if (!compiled.ok) return;
-  const doc = scan(files[state.entry]);
+  const files = await closure(entry);
+  const extras = await scriptsFor(files);
+  if (overtaken()) return;
+  const compiled = compilePreview(state.compiler, files, entry, extras);
+  app.problems = compiled.ok ? '' : compiled.diagnostics.map((d) => `${d.file ?? ''}:${d.line}:${d.column} ${d.code} ${d.message}`).join('\n');
+  if (!compiled.ok) {
+    // Never leave the previous file's preview up under this one.
+    state.preview = null;
+    const bom = files[entry].startsWith(BOM) ? ' It starts with a byte-order mark, which the compiler doesn\'t accept: save it as UTF-8 without one.' : '';
+    const props = manifestOf(entry, files) ? ' Its props can still be edited.' : ' Edit it in your editor; the Builder previews it once it compiles.';
+    placeholder('No preview', `${entry} doesn't compile as it is; the problems are above.${bom}${props}`);
+    return showSelection();
+  }
+  const doc = scan(files[entry]);
   const origin = location.origin;
   const channel = crypto.randomUUID();
   const absolute = (map) => Object.fromEntries(Object.entries(map).map(([spec, url]) => [spec, origin + url]));
   const srcdoc = previewDocument({
     modules: previewModules(state.compiler, compiled.modules),
     locals: compiled.locals,
-    instance: instanceFor(doc, demos[doc.host?.name]),
+    instance: { ...instanceFor(doc, demos[doc.host?.name]), variants: state.variants ? variantsOf(propsOf(manifestOf(entry, files))) : null },
     assets: { origin, runtime: absolute(previewImports.runtime), styles: [`${origin}/__preview/theme/default.css`, `${origin}/__preview/demo.css`], imports: absolute(previewImports.vendor) },
     channel,
   });
@@ -142,10 +250,10 @@ async function refresh() {
   // Scripts only: no allow-same-origin, so the preview runs at an opaque origin and reaches the
   // Builder by postMessage alone (plan/decisions/0001, decision 5).
   frame.setAttribute('sandbox', 'allow-scripts');
-  frame.setAttribute('title', `Preview of ${state.entry}`);
+  frame.setAttribute('title', `Preview of ${entry}`);
   frame.id = 'preview';
   frame.srcdoc = srcdoc;
-  const preview = { frame, channel, keys: compiled.keys, ready: false, files, loads: 0 };
+  const preview = { entry, frame, channel, keys: compiled.keys, ready: false, files, loads: 0 };
   // A second load means the preview navigated away from the document the Builder wrote (and its
   // Content Security Policy): stop listening to it.
   frame.addEventListener('load', () => {
@@ -157,7 +265,7 @@ async function refresh() {
     }
   });
   state.preview = preview;
-  ui.previewHost.replaceChildren(frame);
+  previewHost().replaceChildren(frame);
   await showSelection();
 }
 
@@ -179,17 +287,32 @@ addEventListener('message', async (event) => {
   } else if (data.zb === 'error') {
     status(`The preview reported an error: ${String(data.message).slice(0, 300)}`, 'danger');
   } else if (data.zb === 'select') {
-    if (!Array.isArray(data.chain) || data.chain.length > 64) return;
+    // A click in the preview while picking. The preview isn't being used then (the bridge takes
+    // every click), so the Builder takes the keyboard focus back: Ctrl+Z after a click is the
+    // Builder's. The preview can never ask for an undo itself: it runs the project's code.
+    // Typing in an inspector field not yet committed belongs to the tag it was typed for: leave the
+    // field first, which commits it there (its change fires now, before the selection moves).
+    if (focusInInspector()) {
+      let field = document.activeElement;
+      while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+      field?.blur?.();
+    }
+    // A pick from the keyboard (Enter or Space on a control in the preview) keeps the user's place.
+    // A pointer pick takes the focus to the preview's frame, from wherever it was: Escape and the
+    // arrow keys then act on the selection, not on the control that last had the focus.
+    if (data.via !== 'keyboard') previewHost().focus({ preventScroll: true });
+    if (preview.entry !== state.entry || !Array.isArray(data.chain) || data.chain.length > 64) return;
     const marks = data.chain.filter((at) => typeof at === 'string' && /^\d+:\d+$/.test(at)).map((at) => at.split(':').map(Number));
     // The innermost mark in the opened file: a tag written in that file. (Marks from other files
     // are the insides of the components it uses.)
     const mark = marks.find(([file]) => file === 0);
-    if (!mark) return;
-    // Marks are offsets in the text this preview was built from.
-    const doc = scan(preview.files[state.entry]);
-    const element = doc.elements.find((e) => e.start === mark[1]);
+    // Marks are offsets in the text this preview was built from. A click on no mark of the
+    // opened file (the stage around the component) selects the component itself.
+    const doc = scan(preview.files[preview.entry]);
+    const element = mark ? doc.elements.find((e) => e.start === mark[1]) : doc.host;
     if (!element) return;
     state.selection = { path: pathOf(doc, element) };
+    state.errors = {};
     const devtools = data.devtools && typeof data.devtools === 'object' ? data.devtools : null;
     state.devtools = devtools?.component ? { tag: String(devtools.component.tag), file: String(devtools.component.file), line: Number(devtools.component.at?.line) || null } : null;
     await showSelection();
@@ -203,52 +326,198 @@ function highlight() {
   post({ zb: 'highlight', at: element ? `0:${element.start}` : null });
 }
 
+/**
+ * Select the tag at `path` in the opened file (the inspector's trail: the component, and each tag
+ * between it and the selection). A path that names no tag under the component selects nothing.
+ */
+async function selectPath(path) {
+  if (!state.entry || !Array.isArray(path) || path.length > 256 || !path.every((n) => Number.isInteger(n) && n >= 0)) return;
+  const doc = scan(await state.workspace.read(state.entry));
+  const element = elementAtPath(doc, path);
+  if (!element || !(element === doc.host || ancestors(element).includes(doc.host))) return;
+  state.selection = { path: pathOf(doc, element) };
+  state.errors = {};
+  state.devtools = null;
+  await showSelection();
+}
+
+/** Select the parent of the selected tag, up to the opened file's component. */
+async function selectParent() {
+  if (!state.entry || !state.selection) return;
+  const doc = scan(await state.workspace.read(state.entry));
+  const element = elementAtPath(doc, state.selection.path);
+  if (!element || element === doc.host || !element.parent) return;
+  await selectPath(pathOf(doc, element.parent));
+}
+
+/** Whether a key press is in a control of the Builder's (anything that takes keys itself). */
+const CONTROL = 'input, textarea, select, button, a[href], [contenteditable]:not([contenteditable="false"]), [role="treeitem"], [role="tree"], [role="switch"], [role="listbox"], [role="option"], [role="combobox"], [role="menu"], [role="menuitem"], [role="slider"], [role="tab"]';
+const inControl = (path) => path.some((node) => node instanceof Element && node.matches(CONTROL));
+
+/**
+ * Whether a key press is typing in a field, so Ctrl+Z is the field's own undo. A select menu has
+ * no undo of its own: never. An inspector field that shows what the file holds (its edit was
+ * written, nothing new typed): not either, so Ctrl+Z right after an edit undoes the edit.
+ */
+function isTyping(path) {
+  const field = path.find((node) => node instanceof HTMLElement && (node.isContentEditable || /^(input|textarea)$/i.test(node.tagName)));
+  if (!field) return false;
+  if (field.isContentEditable) return true;
+  const textual = field.tagName === 'TEXTAREA' || ['text', 'number', 'search', 'url', 'email', 'tel', 'password'].includes(field.type);
+  if (!textual) return false; // a checkbox, radio or range: no text to undo
+  const row = path.find((node) => node instanceof HTMLElement && node.dataset?.prop);
+  const shown = row && inspector()?.rows?.find((r) => r.name === row.dataset.prop);
+  return !(shown && field.value === String(shown.value ?? ''));
+}
+
+/** The tags around `element`, innermost first. */
+const ancestors = (element) => {
+  const out = [];
+  for (let e = element.parent; e; e = e.parent) out.push(e);
+  return out;
+};
+
 /** The inspector, for the selected tag (re-found by its path after every edit). */
 async function showSelection() {
-  if (!state.entry) return;
+  const view = inspector();
+  if (!state.entry || !view) return;
   const text = await state.workspace.read(state.entry);
   const doc = scan(text);
+  const files = state.preview?.entry === state.entry ? state.preview.files : await closure(state.entry);
+  // How to use the opened component, whatever is selected in it: with its required props.
+  const required = doc.host ? propsOf(manifestOf(state.entry, files)).filter((prop) => bindingOf(doc, doc.host, prop, { host: true }).current?.kind === 'none') : [];
+  const usage = usageOf({ key: state.entry, tag: doc.host?.name, library: state.mode === 'library', required });
+  Object.assign(view, { usage: usage.snippet, install: usage.install, usageFrom: usage.from });
   const element = state.selection ? elementAtPath(doc, state.selection.path) : null;
   if (!element) {
-    ui.selected.textContent = 'Nothing selected';
-    ui.where.textContent = 'Click an element in the preview.';
-    ui.props.replaceChildren();
-    delete ui.props.dataset.for;
+    state.inspecting = null;
+    Object.assign(view, { heading: 'Nothing selected', location: 'Click an element in the preview.', file: '', line: 0, tag: '', rows: [], note: '', trail: [] });
     return;
   }
-  const { line, column } = lineColumn(text, element.start);
-  ui.selected.textContent = `<${element.name}>`;
+  const at = lineColumn(text, element.start);
+  // Editors don't count a byte-order mark as a column.
+  const { line, column } = { line: at.line, column: at.line === 1 && text.startsWith(BOM) ? at.column - 1 : at.column };
   const devtools = state.devtools ? ` · DevTools: <${state.devtools.tag}> in ${state.devtools.file}${state.devtools.line ? `:${state.devtools.line}` : ''}` : '';
-  ui.where.textContent = `${state.entry}:${line}:${column}${devtools}`;
-  ui.where.dataset.file = state.entry;
-  ui.where.dataset.line = String(line);
-  ui.props.dataset.for = element.name;
+  // The trail: the component, then each tag down to the selection, to select any of them.
+  const chain = [element, ...ancestors(element)];
+  const trail = chain.slice(0, doc.host && chain.includes(doc.host) ? chain.indexOf(doc.host) + 1 : 1).reverse()
+    .map((tag) => ({ id: pathOf(doc, tag).join('.'), path: pathOf(doc, tag), label: `<${tag.name}>`, current: tag === element }));
+  Object.assign(view, { heading: `<${element.name}>`, location: `${state.entry}:${line}:${column}${devtools}`, file: state.entry, line, tag: element.name, trail });
   highlight();
-  const files = state.preview?.files ?? (await closure(state.entry));
   const host = element === doc.host;
   let key = host ? state.entry : null;
   if (!host) {
     for (const candidate of Object.keys(files)) {
-      const declaration = manifestOf(candidate, files);
-      if (declaration?.tagName?.toLowerCase() === element.name.toLowerCase()) key = candidate;
+      if (manifestOf(candidate, files)?.tagName?.toLowerCase() === element.name.toLowerCase()) key = candidate;
     }
   }
-  if (!key) {
-    const note = document.createElement('p');
-    note.className = 'note';
-    note.textContent = element.name.includes('-') ? `<${element.name}> isn't a component this file imports, so the Builder has no props for it.` : 'A plain element. The inspector edits the props of components.';
-    ui.props.replaceChildren(note);
+  const declaration = key ? manifestOf(key, files) : null;
+  if (!declaration) {
+    state.inspecting = null;
+    view.rows = [];
+    view.note = host ? 'The compiler can\'t read this file\'s props until it compiles.'
+      : element.name.includes('-') ? `<${element.name}> isn't a component this file imports, so the Builder has no props for it.`
+      : 'A plain element. The inspector edits the props of components.';
     return;
   }
-  const props = propsOf(manifestOf(key, files));
-  renderInspector(ui.props, {
-    doc,
-    element,
-    props,
-    host,
-    onEdit: (prop, value) => edit(`${prop.name}`, (current) => propEdit(current, elementAtPath(current, state.selection.path), prop, value, { host })),
-    onReset: (prop) => edit(`reset ${prop.name}`, (current) => resetEdit(current, elementAtPath(current, state.selection.path), prop)),
-  });
+  view.note = '';
+  // The inspector is shown again when the preview is ready. Rows that haven't changed aren't
+  // given again: that would put each field back to its value, over what the user is typing.
+  const rows = inspectorRows(doc, element, propsOf(declaration), host, state.errors);
+  if (JSON.stringify(rows) !== JSON.stringify(view.rows)) view.rows = rows;
+  // Another tag shown in the same rows (two tags alike): each field shows that tag's value, not
+  // what was typed into it for the last one.
+  const shown = `${state.entry}#${state.selection.path.join('.')}`;
+  if (state.shown !== shown) {
+    state.shown = shown;
+    await new Promise(requestAnimationFrame);
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    for (const row of rows) {
+      if (typeof row.value !== 'string') continue;
+      const field = deepQuery(view, `[data-prop="${CSS.escape(row.name)}"]`);
+      const input = field && deepQuery(field, 'input:not([type=checkbox]):not([type=radio]), textarea');
+      // Never the field being typed in now.
+      if (input && input !== active && input.value !== row.value) input.value = row.value;
+    }
+  }
+  view.dataset.host = host ? 'true' : 'false';
+  state.inspecting = { workspace: state.workspace, key: state.entry, path: state.selection.path, tag: element.name, props: propsOf(declaration), host };
+}
+
+/** The first element matching `selector` under `root`, through open shadow roots. */
+function deepQuery(root, selector) {
+  const found = root.querySelector?.(selector);
+  if (found) return found;
+  for (const element of root.querySelectorAll?.('*') ?? []) {
+    const inner = element.shadowRoot && deepQuery(element.shadowRoot, selector);
+    if (inner) return inner;
+  }
+  return null;
+}
+
+/**
+ * After a button pressed from the keyboard went away or was disabled (a trail step, Reset), the
+ * focus would drop to the page: put it on the first of `places` (selectors in the inspector) that
+ * can take it.
+ */
+async function keepFocus(places) {
+  await new Promise(requestAnimationFrame);
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const view = inspector();
+  for (const place of places) {
+    const host = view && deepQuery(view, place);
+    const target = host && (host.matches('input, select, textarea, button, [tabindex]') ? host : deepQuery(host, 'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'));
+    if (target && !target.disabled) { target.focus(); if (document.activeElement !== document.body) return; }
+  }
+  previewHost().focus({ preventScroll: true });
+}
+
+/** Whether the keyboard focus is on a control in the inspector (a press from the keyboard). */
+const focusInInspector = () => {
+  let node = document.activeElement;
+  while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+  for (; node; node = node.parentNode ?? node.host) if (node === inspector()) return true;
+  return false;
+};
+
+/** The prop whose inspector field has the keyboard focus, or null. */
+function focusedProp() {
+  let node = document.activeElement;
+  while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+  // Up from the focused field, across shadow roots, to its row (`data-prop`).
+  for (; node; node = node.parentNode ?? node.host) if (node instanceof HTMLElement && node.dataset.prop) return node.dataset.prop;
+  return null;
+}
+
+/** A control was committed in the inspector: check the value, then edit (src/app/commit.js). */
+async function onPropEdit({ name, input }) {
+  const target = state.inspecting;
+  const prop = target?.props.find((p) => p.name === name);
+  if (!prop) return;
+  // A text field is committed when it's left. When it's left because Undo or Redo is being
+  // pressed, what was typed is dropped: the history step is what was asked for. Only that field's
+  // commit, once: an edit typed after the undo is the user's next edit.
+  const pending = state.historyPressed;
+  if (pending?.name === name && ['text', 'number', 'literal'].includes(prop.control) && performance.now() - pending.at < 1000) {
+    state.historyPressed = null;
+    status(`Dropped the unsaved ${name} field for the undo or redo.`);
+    return showSelection();
+  }
+  state.historyPressed = null;
+  const commit = propCommit(target, name, input);
+  if (commit.error) {
+    state.errors = { ...state.errors, [name]: commit.error };
+    return showSelection();
+  }
+  state.errors = {};
+  await edit(target, commit.label, commit.make);
+}
+
+async function onPropReset(name) {
+  const target = state.inspecting;
+  const commit = resetCommit(target, name);
+  if (commit) await edit(target, commit.label, commit.make);
 }
 
 const changedLines = (before, after) => {
@@ -261,26 +530,31 @@ const changedLines = (before, after) => {
   return Math.max(a.length, b.length) - start - end;
 };
 
-async function edit(label, make) {
+async function edit({ workspace, key }, label, make) {
+  // The file this edit is for, in its workspace, even if another file is opened while it is written.
   try {
-    const result = await state.workspace.edit(state.entry, make, label);
+    const result = await workspace.edit(key, make, label);
     if (!result.changed) status('No change.');
     else {
       const lines = changedLines(result.before, result.after);
-      status(`Wrote ${state.entry}: ${label}, ${lines} line${lines === 1 ? '' : 's'} changed${result.formatted ? ', laid out by zubra fmt' : ''}.`, 'success');
+      const where = workspace === state.library ? ' in the in-memory copy (Save as… keeps it)' : '';
+      status(`Wrote ${key}${where}: ${label}, ${lines} line${lines === 1 ? '' : 's'} changed${result.formatted ? ', laid out by zubra fmt' : ''}.${result.warning ? ` Note: ${result.warning}` : ''}`, result.warning ? 'neutral' : 'success');
     }
   } catch (error) {
     if (error instanceof Conflict) {
       status(`${error.message}. Reloaded it.`, 'danger');
-      await state.workspace.reload(state.entry);
+      await workspace.reload(key);
     } else if (error instanceof EditRefused) status(`Not written: ${error.message}`, 'danger');
     else { status(`Not written: ${error.message}`, 'danger'); console.error(error); }
   }
-  await refresh();
+  if (state.workspace === workspace && state.entry === key) await refresh();
+  else syncButtons();
 }
 
 async function history(direction) {
   if (!state.workspace) return;
+  // The history button that has the focus (pressed with the keyboard), if any.
+  const from = document.activeElement?.closest?.('#undo, #redo') ?? null;
   try {
     const step = await state.workspace[direction]();
     if (step) status(`${direction === 'undo' ? 'Undid' : 'Redid'} ${step.label} in ${step.key}.`);
@@ -288,47 +562,90 @@ async function history(direction) {
     if (error instanceof Conflict) {
       status(`${error.message}. Reloaded it; its undo history is gone.`, 'danger');
       await state.workspace.reload(error.key);
+    } else if (error?.key) {
+      // The file can't be written back (deleted, renamed, not UTF-8): its steps are dropped, so the
+      // rest of the history is reachable again.
+      status(`Couldn't ${direction} in ${error.key}: ${unreadable(error)} Its undo history is gone.`, 'danger');
+      await rescan();
     } else status(`Couldn't ${direction}: ${error.message}`, 'danger');
   }
   await refresh();
+  // A button disabled under the focus drops it to the page: keep it on the history buttons.
+  if (from) {
+    await new Promise(requestAnimationFrame);
+    const button = (host) => host?.querySelector('button') ?? null;
+    const here = button(from);
+    if (here?.disabled) {
+      const other = button(app.querySelector(from.id === 'undo' ? '#redo' : '#undo'));
+      (other && !other.disabled ? other : previewHost()).focus();
+    }
+  }
 }
 const undo = () => history('undo');
 const redo = () => history('redo');
 
-/** Open a Zubra UI component by name: an in-memory copy of the library, edited like any file. */
+/**
+ * Open a Zubra UI component by name: an in-memory copy of the library, edited like any file. The
+ * copy and its history are kept while a folder is open, and come back with it.
+ */
 async function openLibrary(name) {
   const key = `/components/${name}.zb`;
   if (!(key in librarySources)) throw new Error(`no Zubra UI component ${name}`);
-  if (state.mode !== 'library') {
-    state.workspace = new Workspace({ compiler: state.compiler, store: memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` }) });
+  state.library ??= new Workspace({ compiler: state.compiler, store: memoryStore(librarySources, { name: `Zubra UI ${libraryCommit}` }), verify: verifyEdit });
+  if (state.workspace !== state.library) {
+    state.workspace = state.library;
     state.keys = await state.workspace.keys();
     state.mode = 'library';
-    ui.filesPane.hidden = true;
+    app.files = [];
   }
-  ui.title.textContent = `Zubra UI · ${name}`;
-  ui.component.value = name;
+  app.heading = `Zubra UI · ${name}`;
+  app.component = name;
   await openFile(key);
 }
 
+/** Before an edit is written: it may add no compile error (src/app/commit.js `verifier`). */
+const verifyEdit = (key, before, after) => verifier(state.compiler, closure, importersOf)(key, before, after);
+
+/** The workspace's component files that use `key`, directly or through others. */
+async function importersOf(key) {
+  const keys = state.mode === 'library' ? Object.keys(librarySources) : state.keys;
+  const texts = {};
+  for (const k of keys) {
+    if (!/\.zb$/.test(k)) continue;
+    try { texts[k] = await state.workspace.read(k); } catch { /* unreadable: not checked */ }
+  }
+  return importersIn(texts, key, resolveKey);
+}
+
+/** Whether the in-memory Zubra UI copy holds an edit (one not undone). */
+const libraryChanged = () => Boolean(state.library) && [...state.library.files].some(([key, text]) => text !== librarySources[key]);
+
 /** Open a folder: any FileSystemDirectoryHandle (from showDirectoryPicker, or the tests'). */
 async function openDirectory(handle) {
-  const store = directoryStore(handle);
-  state.workspace = new Workspace({ compiler: state.compiler, store });
+  state.workspace = new Workspace({ compiler: state.compiler, store: directoryStore(handle), verify: verifyEdit });
+  state.packages = new Map(); // packages are read from each folder's own node_modules
   state.keys = await state.workspace.keys();
   state.mode = 'folder';
-  ui.title.textContent = handle.name;
-  ui.filesPane.hidden = false;
-  ui.files.items = treeOf(state.keys);
-  ui.files.expanded = state.keys.flatMap((key) => key.split('/').slice(1, -1).map((_, i, parts) => `/${parts.slice(0, i + 1).join('/')}`));
-  if (state.keys.length) await openFile(await firstFile(state.keys));
+  app.heading = handle.name;
+  app.component = '';
+  app.files = treeOf(state.keys);
+  app.expanded = state.keys.flatMap((key) => key.split('/').slice(1, -1).map((_, i, parts) => `/${parts.slice(0, i + 1).join('/')}`));
+  const editable = state.keys.filter((key) => !isJsx(key));
+  if (editable.length) await openFile(await firstFile(editable));
   else status('No .zb files in that folder.');
 }
 
 /** The file to open first: one no other file imports (a page or an outer component). */
 async function firstFile(keys) {
   const imported = new Set();
-  for (const key of keys) for (const match of (await state.workspace.read(key)).matchAll(IMPORT)) if (match[1].startsWith('.')) imported.add(resolveKey(key, match[1]));
-  return keys.find((key) => !imported.has(key)) ?? keys[0];
+  const readable = [];
+  for (const key of keys) {
+    let text;
+    try { text = await state.workspace.read(key); } catch { continue; } // opening it says why
+    readable.push(key);
+    for (const spec of importsOf(key, text).filter(isComponentSpec)) if (spec.startsWith('.')) imported.add(resolveKey(key, spec));
+  }
+  return readable.find((key) => !imported.has(key)) ?? readable[0] ?? keys[0];
 }
 
 function treeOf(keys) {
@@ -350,17 +667,67 @@ function treeOf(keys) {
 }
 
 async function openFile(key) {
+  if (isJsx(key)) {
+    app.current = state.entry ?? '';
+    status(`${key} is a JSX component: the Builder previews it where it's used, and leaves editing it to your editor.`);
+    return;
+  }
+  // Read it first: a file that can't be read (not UTF-8, or gone) leaves what is open as it is.
+  let text;
+  try {
+    text = await state.workspace.read(key);
+  } catch (error) {
+    if (state.mode === 'folder') app.current = state.entry ?? '';
+    status(`Can't open ${key}: ${unreadable(error)}`, 'danger');
+    if (error?.name === 'NotFoundError') await rescan();
+    return;
+  }
   state.entry = key;
   state.selection = null;
   state.devtools = null;
-  if (state.mode === 'folder') ui.files.value = key;
+  state.errors = {};
+  if (state.mode === 'folder') app.current = key;
   status(`Opened ${key}.`);
-  await refresh();
   // Select the component itself, so its props are there to edit straight away.
-  const doc = scan(await state.workspace.read(key));
-  if (doc.host) {
-    state.selection = { path: pathOf(doc, doc.host) };
-    await showSelection();
+  const doc = scan(text);
+  if (doc.host) state.selection = { path: pathOf(doc, doc.host) };
+  await refresh();
+}
+
+/** Why a file can't be read, in words. */
+const unreadable = (error) => error?.name === 'NotFoundError' ? 'it was deleted or renamed outside the Builder.'
+  : error instanceof TypeError && /decode|encoding/i.test(error.message) ? 'it isn\'t UTF-8 text, and the Builder doesn\'t re-encode files.'
+  : error?.message ?? String(error);
+
+/** Select the opened file's component itself (its host tag). */
+async function selectHost() {
+  if (!state.entry) return;
+  const doc = scan(await state.workspace.read(state.entry));
+  if (!doc.host) return;
+  state.selection = { path: pathOf(doc, doc.host) };
+  state.errors = {};
+  state.devtools = null;
+  await showSelection();
+}
+
+/**
+ * List the folder again (a file was deleted, renamed or added outside the Builder). If the open
+ * file is gone, nothing is open.
+ */
+async function rescan() {
+  if (state.mode !== 'folder') return;
+  state.keys = await state.workspace.keys();
+  app.files = treeOf(state.keys);
+  if (state.entry && !state.keys.includes(state.entry)) {
+    status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
+    state.entry = null;
+    state.selection = null;
+    state.inspecting = null;
+    state.preview = null;
+    app.current = '';
+    app.problems = '';
+    placeholder('File gone', 'The file that was open is no longer in the folder. Pick another one.');
+    Object.assign(inspector(), { heading: 'Nothing selected', location: '', file: '', line: 0, tag: '', rows: [], note: '', trail: [], usage: '', install: '', usageFrom: '' });
   }
 }
 
@@ -375,33 +742,78 @@ async function saveAs() {
 }
 
 function wire() {
-  ui.component.options = libraryIndex.components.map((component) => ({ value: component.name, label: component.name })).sort((a, b) => a.label.localeCompare(b.label));
-  ui.component.addEventListener('valuechange', (event) => event.detail && openLibrary(event.detail));
-  ui.openFolder.addEventListener('click', async () => {
+  app.components = libraryIndex.components.map((component) => ({ value: component.name, label: component.name })).sort((a, b) => a.label.localeCompare(b.label));
+  app.addEventListener('componentopen', (event) => openLibrary(event.detail));
+  app.addEventListener('folderopen', async () => {
     if (!('showDirectoryPicker' in window)) { status('Opening a folder needs the File System Access API (Chrome, Edge).', 'danger'); return; }
     try { await openDirectory(await showDirectoryPicker({ mode: 'readwrite' })); } catch (error) { if (error.name !== 'AbortError') status(error.message, 'danger'); }
   });
-  ui.files.addEventListener('valuechange', (event) => { if (String(event.detail).endsWith('.zb') && event.detail !== state.entry) openFile(event.detail); });
-  ui.undo.addEventListener('click', undo);
-  ui.redo.addEventListener('click', redo);
-  ui.saveAs.addEventListener('click', () => saveAs().catch((error) => error.name !== 'AbortError' && status(error.message, 'danger')));
-  ui.picking.addEventListener('checkedchange', (event) => {
+  app.addEventListener('fileopen', (event) => {
+    if (typeof event.detail !== 'string' || !state.keys.includes(event.detail)) return;
+    // The open file picked again: its component, as when it was opened.
+    if (event.detail === state.entry) selectHost();
+    else openFile(event.detail);
+  });
+  // From the keyboard, the step pressed becomes the current one (disabled), or the trail goes:
+  // the focus moves to the trail's first step still enabled, or the first prop.
+  app.addEventListener('selectpath', async (event) => {
+    const keyboard = focusInInspector();
+    await selectPath(event.detail);
+    if (keyboard) await keepFocus(['#trail [data-trail] button:not([disabled])', '#props [data-prop]']);
+  });
+  // Undo or Redo is about to be pressed: if an inspector field has the focus, the change it is
+  // about to commit (by being left) is the one to drop.
+  app.addEventListener('historypress', () => {
+    const name = focusedProp();
+    state.historyPressed = name ? { name, at: performance.now() } : null;
+  });
+  app.addEventListener('undo', undo);
+  app.addEventListener('redo', redo);
+  app.addEventListener('saveas', () => saveAs().catch((error) => error.name !== 'AbortError' && status(error.message, 'danger')));
+  app.addEventListener('pickingchange', (event) => {
     state.picking = Boolean(event.detail);
     post({ zb: 'mode', picking: state.picking });
   });
+  app.addEventListener('variantschange', (event) => {
+    state.variants = Boolean(event.detail);
+    refresh();
+  });
+  // Edits to the Zubra UI copy live only in this page: leaving it asks first.
+  addEventListener('beforeunload', (event) => {
+    if (libraryChanged()) event.preventDefault();
+  });
+  // Focusable, so that a click in the preview can give the focus back to the Builder.
+  previewHost().tabIndex = -1;
+  app.addEventListener('propedit', (event) => onPropEdit(event.detail));
+  // From the keyboard, Reset goes once the prop is unset: the focus moves to that prop's control.
+  app.addEventListener('propreset', async (event) => {
+    const keyboard = focusInInspector();
+    await onPropReset(event.detail);
+    if (keyboard && typeof event.detail === 'string') await keepFocus([`#props [data-prop="${CSS.escape(event.detail)}"]`, '#props [data-prop]']);
+  });
   addEventListener('keydown', (event) => {
-    const typing = event.composedPath().some((node) => node instanceof HTMLElement && (node.isContentEditable || /^(input|textarea|select)$/i.test(node.tagName)));
+    const path = event.composedPath();
+    const typing = isTyping(path);
+    // Escape, outside any control (a field, a menu, a button, the tree): select the parent of the
+    // selected tag, up to the component. In a control, Escape is the control's.
+    if (event.key === 'Escape' && !inControl(path) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      selectParent();
+      return;
+    }
     if (typing || !(event.ctrlKey || event.metaKey)) return;
     const key = event.key.toLowerCase();
     if (key === 'z' && !event.shiftKey) { event.preventDefault(); undo(); }
     else if ((key === 'z' && event.shiftKey) || key === 'y') { event.preventDefault(); redo(); }
   });
+  placeholder('Open a component', 'Pick a Zubra UI component above, or open a folder of .zb files. The Builder shows it running, and every change you make is a readable edit to its file.');
 }
 
 /** For the browser tests and the console: the Builder's own window only (the preview can't reach it). */
 window.zubraBuilder = {
   ready: (async () => {
     state.compiler = await loadCompiler();
+    await customElements.whenDefined('builder-app');
+    await customElements.whenDefined('builder-inspector');
     wire();
     document.documentElement.dataset.ready = '';
   })(),

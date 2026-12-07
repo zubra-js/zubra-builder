@@ -2,7 +2,7 @@
 
 A visual editor for [Zubra](https://github.com/zubra-js/zubra) projects, built on [Zubra UI](https://github.com/zubra-js/zubra-ui). It opens a folder of `.zb` files, shows the project running, and turns what you do in the interface into readable edits to those files. You can open the project in your own editor at any point, and nothing in the output depends on the Builder.
 
-**Status:** B0 and the B1 spikes are done; B2 (component mode) is the MVP. See [`plan/roadmap.md`](plan/roadmap.md), the evidence in [`plan/evidence/`](plan/evidence/) and the decisions in [`plan/decisions/`](plan/decisions/).
+**Status:** B0, the B1 spikes and B2 (component mode, the MVP) are done. See [`plan/roadmap.md`](plan/roadmap.md), the evidence in [`plan/evidence/`](plan/evidence/) and the decisions in [`plan/decisions/`](plan/decisions/).
 
 ## Run it
 
@@ -13,19 +13,24 @@ npm run dev        # http://localhost:5173
 
 Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API).
 
-- **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props.
+- **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props. The trail above it, or Escape, goes back up to the component; a click on the stage around the component selects it too.
 - **Edit:** change a prop in the inspector. Each change is written back to the file as a minimal edit.
-- **Undo and redo:** the buttons, or Ctrl+Z and Ctrl+Shift+Z.
+- **Undo and redo:** the buttons, or Ctrl+Z and Ctrl+Shift+Z (in a field with typing not yet written, Ctrl+Z is the field's own).
+- **Variants:** **Show variants** adds an instance of the component for each value of each prop with a fixed set of values.
+- **Use it:** the inspector ends with a snippet that imports and uses the component and, for a Zubra UI component, the `npx shadcn add` command that adds it to a project.
 
-A component opened by name is an in-memory copy of Zubra UI; **Save as…** writes it to a file.
+A component opened by name is an in-memory copy of Zubra UI; **Save as…** writes it to a file, and leaving the page with an edit not undone asks first.
+
+A folder's components may import Zubra UI as a package (`import 'zubra-ui/components/x.zb'`): the preview reads it from the folder's `node_modules`, or uses the Builder's own Zubra UI if the folder has none.
 
 ## How it works
 
 - **The file is the only source of truth.** Every action is a `{start, end, text}` edit on a `.zb` file.
   - The edit is made by the Builder's lossless scanner (`src/core/scanner.js`, the same rules as `zubra fmt`).
   - The lines it touched are then laid out by the compiler's own `formatRange`, but only if they were fmt-clean before.
-  - The file must still parse afterwards, or nothing is written.
+  - The file must still parse afterwards, and gain no compile error (a value the compiler rejects for that prop), or nothing is written.
 - **The Builder never edits these:** `<script>` and `<style>` bodies, comments, `{…}` expressions other than plain literals, and JSX components.
+- **The Builder is a Zubra app.** Its page is two Zubra components made of Zubra UI (`src/app/views/builder-app.zb`, `builder-inspector.zb`), run by a plain controller (`src/app/main.js`) that holds the files, the preview and the selection.
 - **The preview is the project's real output.** It is compiled in the page by `@zubra/compiler`'s WebAssembly build and run with `@zubra/runtime`. It runs in an `<iframe sandbox="allow-scripts" srcdoc>` at an opaque origin and reaches the Builder only by `postMessage`.
 
 ## Tests
