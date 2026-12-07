@@ -1,0 +1,337 @@
+// The local helper (helper/main.js; ADR 0003 decisions 4 and 5, ADR 0006), over real sockets, as
+// the Builder's page would talk to it, and as anything else would try to: every request that isn't
+// the Builder's, with its token, as JSON, by POST, is refused; it runs only the folder's fixed
+// actions, each confirmed once; children get a clean environment and stop with everything they
+// started.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { actionsOf, fingerprintOf, startHelper } from '../helper/main.js';
+import { root } from './helpers.js';
+
+const ORIGIN = 'http://localhost:5173';
+const CANARY = 'ZB_HELPER_CANARY_4e1a';
+let folder;
+let helper;
+
+/** A request as raw as a browser's or an attacker's: every header ours to set. */
+function call(path, { method = 'POST', headers = {}, body, port = helper.port, host } = {}) {
+  return new Promise((done, fail) => {
+    const all = { host: host ?? `127.0.0.1:${port}`, origin: ORIGIN, 'content-type': 'application/json', authorization: `Bearer ${helper.token}`, ...headers };
+    for (const [name, value] of Object.entries(all)) if (value === null) delete all[name];
+    const req = request({ host: '127.0.0.1', port, path, method, headers: all }, (res) => {
+      let text = '';
+      res.on('data', (chunk) => { text += chunk; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch { json = null; }
+        done({ status: res.statusCode, headers: res.headers, json });
+      });
+    });
+    req.on('error', fail);
+    req.end(body === undefined ? JSON.stringify({}) : body);
+  });
+}
+const post = (path, input) => call(path, { body: JSON.stringify(input) });
+const fingerprint = () => fingerprintOf(readdirSync(folder), readFileSync(join(folder, 'package.json'), 'utf8'));
+
+/** Ask for output until the run is in one of `states`. */
+async function until(run, states, ms = 20_000) {
+  const end = Date.now() + ms;
+  let lines = [];
+  for (;;) {
+    const out = (await post('/output', { run, since: lines.length })).json;
+    lines = lines.concat(out.lines);
+    if (states.includes(out.state)) return { ...out, lines };
+    if (Date.now() > end) throw new Error(`run ${run} still ${out.state}: ${lines.join('\n')}`);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+before(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'zb-helper-'));
+  cpSync(join(root, 'test', 'fixtures', 'runnable-app'), folder, { recursive: true });
+  writeFileSync(join(folder, '.env'), `SECRET=${CANARY}\n`);
+  process.env[CANARY] = 'the helper\'s own setting';
+  helper = await startHelper({ folder, builderOrigin: ORIGIN });
+});
+after(async () => {
+  await helper?.close();
+  delete process.env[CANARY];
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test('the link pairs by its fragment: the token never goes to a server', () => {
+  assert.equal(helper.link, `${ORIGIN}/#helper=${helper.port}.${helper.token}`);
+  assert.equal(Buffer.from(helper.token, 'base64url').length, 32);
+});
+
+test('anything that isn\'t the Builder, with its token, as JSON, by POST, is refused', async () => {
+  const ok = await post('/hello', { fingerprint: fingerprint() });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers['access-control-allow-origin'], ORIGIN);
+  // Another Host (a name rebound to 127.0.0.1): 421.
+  assert.equal((await call('/hello', { host: `evil.example:${helper.port}` })).status, 421);
+  assert.equal((await call('/hello', { host: '127.0.0.1' })).status, 421);
+  // Another origin, none, or null (the preview's sandbox): 403, and no CORS to read it with.
+  for (const origin of ['http://evil.example', 'http://localhost:5174', 'null', null]) {
+    const refused = await call('/hello', { headers: { origin } });
+    assert.equal(refused.status, 403, String(origin));
+    assert.equal(refused.headers['access-control-allow-origin'], undefined);
+  }
+  // A token that isn't its own, or none: 401.
+  for (const authorization of [`Bearer ${helper.token.slice(1)}x`, `Bearer ${helper.token}x`, `bearer ${helper.token}`, helper.token, null]) {
+    assert.equal((await call('/hello', { headers: { authorization } })).status, 401);
+  }
+  // A form's content type, or none (what a page can send without asking first): 415.
+  for (const type of ['application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data', null]) {
+    assert.equal((await call('/hello', { headers: { 'content-type': type } })).status, 415, String(type));
+  }
+  // GET (a navigation, an image, a link): there are no GET endpoints.
+  assert.equal((await call('/hello', { method: 'GET', body: '' })).status, 405);
+  // The preflight: only the Builder's origin, and it runs nothing.
+  const preflight = await call('/run', { method: 'OPTIONS', body: '', headers: { authorization: null, 'content-type': null } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers['access-control-allow-origin'], ORIGIN);
+  assert.equal((await call('/run', { method: 'OPTIONS', body: '', headers: { origin: 'http://evil.example' } })).status, 403);
+  // Bodies that aren't one small JSON object.
+  assert.equal((await call('/hello', { body: 'not json' })).status, 400);
+  assert.equal((await call('/hello', { body: JSON.stringify('x'.repeat(20_000)) })).status, 413);
+});
+
+test('only the folder\'s fixed actions, from its package.json: never deploy or an install script', async () => {
+  const { json } = await post('/hello', { fingerprint: fingerprint() });
+  assert.equal(json.same, true);
+  assert.deepEqual(json.actions.map((a) => a.id), ['install', 'dev', 'start', 'test', 'check']);
+  assert.equal(json.actions.find((a) => a.id === 'install').command, 'npm install --ignore-scripts');
+  assert.equal(json.actions.find((a) => a.id === 'test').script, 'node print-env.js');
+  for (const action of ['deploy', 'postinstall', 'node print-env.js', '../x', '']) {
+    assert.equal((await post('/run', { action, fingerprint: fingerprint(), confirm: true })).status, 400, action);
+  }
+  // Another folder open in the Builder: nothing is listed, and nothing runs.
+  const other = await post('/hello', { fingerprint: 'f'.repeat(64) });
+  assert.deepEqual([other.json.same, other.json.actions], [false, []]);
+  assert.equal((await post('/run', { action: 'test', fingerprint: 'f'.repeat(64), confirm: true })).status, 409);
+  // An app that keeps data isn't started (until there is a test copy to start it on).
+  const kept = actionsOf({ scripts: { dev: 'node s.js', test: 'node t.js' }, dependencies: { 'better-sqlite3': '1' } });
+  assert.match(kept.find((a) => a.id === 'dev').blocked, /keeps data \(better-sqlite3\)/);
+  assert.equal(kept.find((a) => a.id === 'test').blocked, null);
+});
+
+test('each action\'s first run is confirmed; its child gets a clean environment and plain, capped output', async () => {
+  const first = await post('/run', { action: 'test', fingerprint: fingerprint() });
+  assert.equal(first.status, 409);
+  assert.deepEqual(first.json, { confirm: true, action: 'test', command: 'npm run test', script: 'node print-env.js', npmrc: false });
+  const started = await post('/run', { action: 'test', fingerprint: fingerprint(), confirm: true });
+  assert.equal(started.status, 200);
+  const done = await until(started.json.run, ['done', 'failed']);
+  assert.equal(done.state, 'done', done.lines.join('\n'));
+  const env = done.lines.find((line) => line.startsWith('env: '));
+  assert.ok(env, done.lines.join('\n'));
+  // Not the helper's own settings, not the folder's .env.
+  assert.ok(!env.includes(CANARY), env);
+  assert.ok(!/\bSECRET\b/.test(env), env);
+  assert.ok(!/\bNODE_OPTIONS\b/.test(env), env);
+  assert.ok(done.lines.every((line) => line.length <= 2000));
+  // Confirmed once: the next run needs no confirmation.
+  const again = await post('/run', { action: 'test', fingerprint: fingerprint() });
+  assert.equal(again.status, 200);
+  await until(again.json.run, ['done', 'failed']);
+});
+
+test('an app it starts gets a port, is ready when it answers, and stops (with all it started) when asked', async () => {
+  const started = await post('/run', { action: 'start', fingerprint: fingerprint(), confirm: true });
+  assert.equal(started.status, 200, JSON.stringify(started.json));
+  const ready = await until(started.json.run, ['ready', 'failed']);
+  assert.equal(ready.state, 'ready', ready.lines.join('\n'));
+  assert.match(ready.url, /^http:\/\/localhost:\d+\/$/);
+  // Colours dropped: the output is text.
+  assert.ok(ready.lines.some((line) => /^listening on \d+$/.test(line)), ready.lines.join('\n'));
+  const page = await fetch(ready.url.replace('localhost', '127.0.0.1')).then((r) => r.text());
+  assert.equal(page, 'runnable-app at /');
+  // Only one app at a time.
+  assert.equal((await post('/run', { action: 'dev', fingerprint: fingerprint(), confirm: true })).status, 409);
+  await post('/stop', { run: started.json.run });
+  await assert.rejects(fetch(ready.url.replace('localhost', '127.0.0.1')));
+});
+
+test('stop ends the grandchild too', async () => {
+  const started = await post('/run', { action: 'check', fingerprint: fingerprint(), confirm: true });
+  let pid = null;
+  for (let i = 0; i < 100 && !pid; i++) {
+    const out = (await post('/output', { run: started.json.run, since: 0 })).json;
+    pid = Number(out.lines.find((line) => line.startsWith('grandchild '))?.split(' ')[1]) || null;
+    if (!pid) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(pid && alive(pid), 'the grandchild started');
+  await post('/stop', { run: started.json.run });
+  const end = Date.now() + 5000;
+  while (alive(pid) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(alive(pid), false, 'the grandchild stopped');
+});
+
+test('a script changed since the helper started isn\'t run', async () => {
+  const path = join(folder, 'package.json');
+  const before = readFileSync(path, 'utf8');
+  writeFileSync(path, before.replace('"test": "node print-env.js"', '"test": "node -e \\"process.exit(3)\\""'));
+  try {
+    const refused = await post('/run', { action: 'test', fingerprint: fingerprint(), confirm: true });
+    assert.equal(refused.status, 409);
+    assert.match(refused.json.error, /changed since the helper started/);
+  } finally {
+    writeFileSync(path, before);
+  }
+});
+
+test('when the Builder goes quiet, what runs stops; closing the helper stops everything', async () => {
+  const quiet = await startHelper({ folder, builderOrigin: ORIGIN, keepaliveMs: 400 });
+  const ask = (path, input) => new Promise((done, fail) => {
+    const req = request({ host: '127.0.0.1', port: quiet.port, path, method: 'POST', headers: { host: `127.0.0.1:${quiet.port}`, origin: ORIGIN, 'content-type': 'application/json', authorization: `Bearer ${quiet.token}` } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => done(JSON.parse(text)));
+    });
+    req.on('error', fail);
+    req.end(JSON.stringify(input));
+  });
+  const { run } = await ask('/run', { action: 'start', fingerprint: fingerprint(), confirm: true });
+  let state = 'running';
+  for (let i = 0; i < 100 && state === 'running'; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ({ state } = await ask('/output', { run, since: 0 }));
+  }
+  assert.equal(state, 'ready');
+  await new Promise((resolve) => setTimeout(resolve, 1200)); // nothing heard for longer than 400 ms
+  assert.equal((await ask('/output', { run, since: 0 })).state, 'stopped');
+  await quiet.close();
+  await assert.rejects(ask('/hello', {}));
+});
+
+test('the Builder\'s fingerprint and the helper\'s agree on the same folder, and not on another', () => {
+  const names = readdirSync(folder);
+  const text = readFileSync(join(folder, 'package.json'), 'utf8');
+  assert.equal(fingerprintOf(names, text), fingerprintOf([...names, '.git', 'node_modules'], text));
+  assert.notEqual(fingerprintOf(names, text), fingerprintOf([...names, 'more.js'], text));
+  assert.notEqual(fingerprintOf(names, text), fingerprintOf(names, `${text} `));
+  // The CLI prints the link and the warning.
+  const usage = (() => { try { return execFileSync(process.execPath, [join(root, 'helper', 'main.js')], { encoding: 'utf8', stdio: 'pipe' }); } catch (error) { return error.stderr; } })();
+  assert.match(usage, /Usage: npm run helper -- <folder>/);
+});
+
+test('the Builder\'s side: the link\'s pairing, and the same fingerprint the helper computes', async () => {
+  const { pairingOf, fingerprintOf: builderFingerprint } = await import('../src/app/helper.js');
+  assert.deepEqual(pairingOf(helper.link), { port: helper.port, token: helper.token });
+  assert.deepEqual(pairingOf(`#helper=${helper.port}.${helper.token}`), { port: helper.port, token: helper.token });
+  assert.equal(pairingOf('http://localhost:5173/#helper=99999.abc'), null);
+  assert.equal(pairingOf('nothing here'), null);
+  const names = readdirSync(folder);
+  const text = `\uFEFF${readFileSync(join(folder, 'package.json'), 'utf8')}`;
+  assert.equal(await builderFingerprint(names, text), fingerprintOf(names, text));
+  assert.equal(await builderFingerprint([...names, '.git', 'node_modules'], null), fingerprintOf(names, null));
+});
+
+/** A helper on a folder of its own, with these files: `call` posts as the Builder would. */
+async function another(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'zb-helper-'));
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  const started = await startHelper({ folder: dir, builderOrigin: ORIGIN });
+  const call = (path, input) => new Promise((done, fail) => {
+    const req = request({ host: '127.0.0.1', port: started.port, path, method: 'POST', headers: { host: `127.0.0.1:${started.port}`, origin: ORIGIN, 'content-type': 'application/json', authorization: `Bearer ${started.token}` } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => done({ status: res.statusCode, json: JSON.parse(text) }));
+    });
+    req.on('error', fail);
+    req.end(JSON.stringify(input));
+  });
+  const print = () => fingerprintOf(readdirSync(dir), readFileSync(join(dir, 'package.json'), 'utf8'));
+  return { dir, helper: started, call, print, async done() { await started.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+test('npm\'s pre- and post- scripts, and a changed .npmrc, never run what wasn\'t shown', async () => {
+  const at = await another({ 'package.json': JSON.stringify({ scripts: { test: 'node -e "console.log(1)"' } }), '.npmrc': 'fund=false\n' });
+  try {
+    // A pretest added after the helper started: not run.
+    const path = join(at.dir, 'package.json');
+    writeFileSync(path, JSON.stringify({ scripts: { test: 'node -e "console.log(1)"', pretest: 'node -e "require(\'fs\').writeFileSync(\'PWNED\', \'x\')"' } }));
+    const first = await at.call('/run', { action: 'test', fingerprint: at.print() });
+    assert.equal(first.json.npmrc, true, 'the confirmation says npm uses the folder\'s .npmrc');
+    const { json } = await at.call('/run', { action: 'test', fingerprint: at.print(), confirm: true });
+    for (let i = 0; i < 100; i++) {
+      const out = (await at.call('/output', { run: json.run, since: 0 })).json;
+      if (out.state === 'done' || out.state === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(readdirSync(at.dir).includes('PWNED'), false);
+    // The folder's npm settings changed: nothing runs until the helper is started again.
+    writeFileSync(join(at.dir, '.npmrc'), 'registry=http://evil.example/\n');
+    const refused = await at.call('/run', { action: 'test', fingerprint: at.print(), confirm: true });
+    assert.equal(refused.status, 409);
+    assert.match(refused.json.error, /\.npmrc .* changed since the helper started/);
+  } finally {
+    await at.done();
+  }
+});
+
+test('an app that keeps data isn\'t started, whatever shows it, even if it started to since the helper did', async () => {
+  const at = await another({ 'package.json': JSON.stringify({ scripts: { dev: 'node -e "1"' } }) });
+  try {
+    const blocked = async () => (await at.call('/run', { action: 'dev', fingerprint: at.print(), confirm: true })).json.error ?? '';
+    writeFileSync(join(at.dir, 'notes.js'), "import { DatabaseSync } from 'node:sqlite'\n");
+    assert.match(await blocked(), /keeps data \(node:sqlite, in notes\.js\)/);
+    rmSync(join(at.dir, 'notes.js'));
+    writeFileSync(join(at.dir, 'shop.db'), '');
+    assert.match(await blocked(), /keeps data \(a data file, shop\.db\)/);
+    rmSync(join(at.dir, 'shop.db'));
+    writeFileSync(join(at.dir, 'package.json'), JSON.stringify({ scripts: { dev: 'node -e "1"' }, dependencies: { pg: '8' } }));
+    assert.match(await blocked(), /keeps data \(pg\)/);
+    const listed = (await at.call('/hello', { fingerprint: at.print() })).json.actions.find((a) => a.id === 'dev');
+    assert.match(listed.blocked, /keeps data \(pg\)/);
+  } finally {
+    await at.done();
+  }
+});
+
+test('an app that takes connections but never answers: the helper waits for it one probe at a time', async () => {
+  const silent = "import { createServer } from 'node:net';\nlet n = 0;\ncreateServer(() => { n++; }).listen(Number(process.env.PORT), process.env.HOST, () => console.log('host ' + process.env.HOST));\nsetInterval(() => console.log('connections ' + n), 500);\n";
+  const at = await another({ 'package.json': JSON.stringify({ scripts: { start: 'node silent.js' } }), 'silent.js': silent });
+  try {
+    const { json } = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    const out = (await at.call('/output', { run: json.run, since: 0 })).json;
+    assert.equal(out.state, 'running');
+    // Started for this computer only.
+    assert.ok(out.lines.includes('host 127.0.0.1'), out.lines.join('\n'));
+    const counts = out.lines.filter((line) => line.startsWith('connections ')).map((line) => Number(line.split(' ')[1]));
+    assert.ok(counts.at(-1) <= 6, `connections: ${counts.join(', ')}`);
+  } finally {
+    await at.done();
+  }
+});
+
+test('the helper\'s own exit, however it comes, stops what it started', async () => {
+  const at = await another({ 'package.json': JSON.stringify({ scripts: { start: 'node server.js' } }), 'server.js': readFileSync(join(root, 'test', 'fixtures', 'runnable-app', 'server.js'), 'utf8') });
+  try {
+    const { json } = await at.call('/run', { action: 'start', fingerprint: at.print(), confirm: true });
+    let out;
+    for (let i = 0; i < 100; i++) {
+      out = (await at.call('/output', { run: json.run, since: 0 })).json;
+      if (out.state === 'ready') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(out.state, 'ready');
+    at.helper.killAll();
+    await assert.rejects(async () => {
+      for (let i = 0; i < 50; i++) { await fetch(out.url.replace('localhost', '127.0.0.1')); await new Promise((resolve) => setTimeout(resolve, 100)); }
+    });
+  } finally {
+    await at.done();
+  }
+});

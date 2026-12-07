@@ -4,6 +4,7 @@
   @fires pageselect - A page was picked in the list; `detail` is its file key.
   @fires designpage - "Design this page" was pressed; `detail` is the page's file key.
   @fires refresh - "Read again" was pressed.
+  @fires seepage - "See it running" was pressed (the app is running, through the helper); `detail` is the page's file key.
 -->
 <script>
   import { emit } from '@zubra/runtime'
@@ -39,7 +40,7 @@
   .about .file { font-family: ui-monospace, monospace; font-size: 0.8rem; color: var(--muted-foreground); overflow-wrap: anywhere; }
   .about action-button { margin-top: 0.75rem; }
 </style>
-<builder-map heading="" subtitle="" loading={false} error="" lanes={[]} groups={[]} problems={[]} unrecognised={[]} about={{ key: '', title: '', lines: [], file: '' }}>
+<builder-map heading="" subtitle="" loading={false} error="" lanes={[]} groups={[]} problems={[]} unrecognised={[]} about={{ key: '', title: '', lines: [], file: '' }} live={false}>
   <section class="main" aria-label="The app's map">
     <empty-state zb-if={loading} heading="Reading the app…">The Builder is reading the folder's files. Nothing in it is run or changed.</empty-state>
     <alert-banner zb-else-if={error} variant="danger" heading="The Builder couldn't read this app">{error}</alert-banner>
@@ -79,6 +80,7 @@
       <zb-each items={about.lines} as="line" key={line}><p>{line}</p></zb-each>
       <p class="file">{about.file}</p>
       <action-button id="design-page" variant="primary" size="sm" onclick={() => emit('designpage', about.key)}>Design this page</action-button>
+      <action-button zb-if={live} id="see-page" variant="outline" size="sm" onclick={() => emit('seepage', about.key)}>See it running</action-button>
     </div>
     <p zb-else class="muted">Pick a page to see what it is, where it lives and who can see it.</p>
   </aside>
