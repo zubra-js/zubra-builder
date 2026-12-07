@@ -380,3 +380,59 @@ test('Code opens the app\'s other files: server.js, package.json, records; edit,
   expect(design).toBeTruthy();
   expect(errors).toEqual([]);
 });
+
+test('New: sign-in for people, as one change; then a page only signed-in people see, with Remove for its records', async ({ page }) => {
+  const errors = await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] }));
+  const serverBefore = await stored(page, 'server.js');
+  await page.locator('#view-code button').click();
+  // Records to show: a form that keeps them.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('form');
+  await page.locator('#new-name input').fill('contact-form');
+  await page.locator('#new-fields input').fill('name, message: long text');
+  await page.locator('#new-keep input').fill('messages');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-form.zb');
+  // Sign-in for people: says what it writes; asks for nothing else.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('people');
+  await expect(page.locator('#new-people')).toContainText('people/people.js');
+  await expect(page.locator('#new-name')).toHaveCount(0);
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/sign-in-page.zb');
+  await expect(page.locator('#status')).toContainText('Sign-in added');
+  expect(await stored(page, 'people/people.js')).toContain('scrypt');
+  expect(await stored(page, 'components/sign-up-page.zb')).toContain("'use route /sign-up'");
+  expect(await stored(page, 'server.js')).toContain("import { context } from './people/people.js';");
+  expect(JSON.parse(await stored(page, 'package.json')).zubra).toEqual({ data: 'DATA_DIR', secrets: ['SESSION_SECRET'] });
+  expect(await stored(page, 'components/app.zb')).toContain('<a href="/sign-in"');
+  // A page for signed-in people, showing the records, with Remove.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('page');
+  await page.locator('#new-name input').fill('inbox-page');
+  await page.locator('#new-address input').fill('/inbox');
+  await page.locator('#new-shows select').selectOption('/records/messages.js');
+  await page.locator('#new-guard select').selectOption('people');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/inbox-page.zb');
+  const inbox = await stored(page, 'components/inbox-page.zb');
+  expect(inbox).toContain('if (!context.person) return redirect(`/sign-in?next=${encodeURIComponent(url.pathname)}`)');
+  expect(inbox).toContain('export async function remove(formData, { person })');
+  expect(inbox).toContain("if (person?.role !== 'owner')");
+  // Sign-in again: there already, so nothing.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('people');
+  await page.locator('#new-make button').click();
+  await expect(page.locator('#status')).toContainText('has sign-in already');
+  // Two undos: the page; then sign-in, all of it, server.js as it was.
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'components/inbox-page.zb')).toBe('gone');
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'people/people.js')).toBe('gone');
+  expect(await there(page, 'components/sign-in-page.zb')).toBe('gone');
+  expect(await stored(page, 'server.js')).toBe(serverBefore);
+  expect(await stored(page, 'components/app.zb')).not.toContain('/sign-in');
+  expect(JSON.parse(await stored(page, 'package.json')).zubra).toEqual({ data: 'DATA_DIR' });
+  expect(errors).toEqual([]);
+});

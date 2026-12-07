@@ -27,6 +27,12 @@
   let fields = ''
   let keep = ''
   let shows = ''
+  let guard = ''
+  const guards = [
+    { value: '', label: 'Everyone' },
+    { value: 'people', label: 'Signed-in people' },
+    { value: 'owner', label: 'The owner only' },
+  ]
   let link = true
   let uses = []
   const kinds = [
@@ -34,9 +40,10 @@
     { value: 'page', label: 'A page (has an address)' },
     { value: 'frame', label: 'A frame (wraps pages)' },
     { value: 'form', label: 'A form (sends what was typed to the server)' },
+    { value: 'people', label: 'Sign-in for people (accounts)' },
   ]
   function send() {
-    emit('create', { kind, name, address, props, fields, keep: kind === 'form' ? keep : '', shows: kind === 'page' && records.some((r) => r.value === shows) ? shows : '', folder: kind === 'component' || kind === 'form' ? folder : pagesFolder, link: kind === 'page' && canLink && link, uses: kind === 'frame' || kind === 'form' ? [] : uses })
+    emit('create', { kind, name, address, props, fields, guard: kind === 'page' && hasPeople ? guard : '', keep: kind === 'form' ? keep : '', shows: kind === 'page' && records.some((r) => r.value === shows) ? shows : '', folder: kind === 'component' || kind === 'form' ? folder : pagesFolder, link: kind === 'page' && canLink && link, uses: kind === 'frame' || kind === 'form' ? [] : uses })
   }
 </script>
 <style>
@@ -69,7 +76,7 @@
   .wb-problems { margin: 0.5rem 0.75rem; }
   .wb-problems ul { margin: 0; padding-inline-start: 1rem; font-size: 0.82rem; }
 </style>
-<builder-code file="" dirty={false} folder="" pages-folder="" can-create={false} creating={false} can-link={false} frame="" blocks={[]} records={[]} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
+<builder-code file="" dirty={false} folder="" pages-folder="" can-create={false} creating={false} can-link={false} has-people={false} frame="" blocks={[]} records={[]} files={[]} expanded={[]} current="" tab="explain" tabs={[]} about="" notes={[]} problems={[]} created="">
   <nav class="wb-files" aria-label="Files">
     <tree-view zb-if={files.length > 0} id="code-files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('codeopen', event.detail)}></tree-view>
   </nav>
@@ -82,21 +89,24 @@
     </div>
     <div zb-if={creating} id="code-new-form" class="wb-new" role="group" aria-label="Make a new file">
       <select-field id="new-kind" label="What to make" options={kinds} value={kind} onvaluechange={(event) => (kind = event.detail)}></select-field>
-      <text-field id="new-name" required label="Its tag name" description="Lower case with a dash, like order-card: the HTML tag you will write to use it." value={name} oninput={(event) => (name = event.target.value)}></text-field>
+      <p zb-if={kind === 'people' && !hasPeople} id="new-people">Writes sign-in for the app, as one change: people/people.js (accounts, passwords hashed with scrypt, a signed session cookie), a Sign-in page (/sign-in) and a Make-an-account page (/sign-up), server.js telling every page and form who is signed in, and "Sign in" in the menu. Then New…, a page: "Only for signed-in people".</p>
+      <p zb-if={kind === 'people' && hasPeople}>This app has sign-in already: people/people.js.</p>
+      <text-field zb-if={kind !== 'people'} id="new-name" required label="Its tag name" description="Lower case with a dash, like order-card: the HTML tag you will write to use it." value={name} oninput={(event) => (name = event.target.value)}></text-field>
       <text-field zb-if={kind === 'page' || kind === 'frame'} id="new-address" required={kind === 'page'} label={kind === 'page' ? 'Its address' : 'The addresses it wraps'} description={kind === 'page' ? 'Like /orders or /orders/:id (:id is a part of the address the page reads).' : 'Like / (every page) or /shop (pages under /shop).'} value={address} oninput={(event) => (address = event.target.value)}></text-field>
       <text-field zb-if={kind === 'form'} id="new-fields" required label="Its fields" description="What people fill in: name: kind, separated by commas; a ? after the name makes it optional. Kinds: text, email, number, long text, yes/no. Like: name, email: email, phone?: text, message: long text" value={fields} oninput={(event) => (fields = event.target.value)}></text-field>
       <text-field zb-if={kind === 'form'} id="new-keep" label="Keep what is sent, as records named" description="Like messages: each send is added to records/messages.js's list (kept in data/messages.json), for a page to show. Leave it empty to keep nothing." value={keep} oninput={(event) => (keep = event.target.value)}></text-field>
       <select-field zb-if={kind === 'page' && records.length > 0} id="new-shows" label="It shows records (optional)" options={[{ value: '', label: 'None' }, ...records]} value={shows} onvaluechange={(event) => (shows = event.detail)}></select-field>
-      <text-field zb-if={kind !== 'form'} id="new-props" label="Its props" description="Inputs, like function parameters: name: kind, separated by commas. Kinds: text, number, yes/no, list. Like: title: text, total: number" value={props} oninput={(event) => (props = event.target.value)}></text-field>
-      <fieldset zb-if={blocks.length > 0 && kind !== 'frame' && kind !== 'form'} id="new-uses" class="wb-uses">
+      <text-field zb-if={kind !== 'form' && kind !== 'people'} id="new-props" label="Its props" description="Inputs, like function parameters: name: kind, separated by commas. Kinds: text, number, yes/no, list. Like: title: text, total: number" value={props} oninput={(event) => (props = event.target.value)}></text-field>
+      <fieldset zb-if={blocks.length > 0 && kind !== 'frame' && kind !== 'form' && kind !== 'people'} id="new-uses" class="wb-uses">
         <legend>It uses (optional)</legend>
         <zb-each items={blocks} as="block" key={block.key}>
           <check-box data-use={block.key} label={'<' + block.tag + '>'} description={block.key} checked={uses.includes(block.key)} oncheckedchange={(event) => (uses = event.detail ? [...uses, block.key] : uses.filter((key) => key !== block.key))}></check-box>
         </zb-each>
         <p>Each one is imported, and placed once in it: move it where it goes.</p>
       </fieldset>
+      <select-field zb-if={kind === 'page' && hasPeople} id="new-guard" label="Who can see it" description="Signed-in people: anyone with an account (anyone can make one). The owner: the app's first account. Anyone else is sent to sign in, then back. (A page that shows records gives the owner a Remove button.)" options={guards} value={guard} onvaluechange={(event) => (guard = event.detail)}></select-field>
       <check-box zb-if={kind === 'page' && canLink} id="new-link" label="Add a link to it in the app's menu" description={'In ' + frame + ', after the other links.'} checked={link} oncheckedchange={(event) => (link = event.detail)}></check-box>
-      <p>It goes in {(kind === 'component' ? folder : pagesFolder) || 'the folder'}. The file is written for you; then it's yours to edit.</p>
+      <p zb-if={kind !== 'people'}>It goes in {(kind === 'component' ? folder : pagesFolder) || 'the folder'}. The file is written for you; then it's yours to edit.</p>
       <action-button id="new-make" variant="primary" size="sm" onclick={send}>Make it</action-button>
     </div>
     <div id="code-host" class="wb-code-host"></div>

@@ -72,18 +72,38 @@ export function add(values) {
     record.added = new Date().toISOString();
     const list = await all();
     list.push(record);
-    await mkdir(folder, { recursive: true });
-    // Written beside, then put in place: a crash never leaves half a file.
-    const next = \`\${file}.\${process.pid}.next\`;
-    await writeFile(next, JSON.stringify(list, null, 2));
-    await replace(next);
+    await save(list);
     return record;
   });
   writing = done.catch(() => {});
   return done;
 }
+
+/** Remove the record with this id. Returns whether there was one. */
+export function remove(id) {
+  const done = writing.then(async () => {
+    const list = await all();
+    const kept = list.filter((record) => record.id !== id);
+    if (kept.length === list.length) return false;
+    await save(kept);
+    return true;
+  });
+  writing = done.catch(() => {});
+  return done;
+}
+
+/** Written beside, then put in place: a crash never leaves half a file. */
+async function save(list) {
+  await mkdir(folder, { recursive: true });
+  const next = \`\${file}.\${process.pid}.next\`;
+  await writeFile(next, JSON.stringify(list, null, 2));
+  await replace(next);
+}
 `;
 }
+
+/** Whether a records module has `remove` (made before it was written in, it has not). */
+export const removesRecords = (text) => /export\s+(?:async\s+)?function\s+remove\s*\(/.test(String(text ?? ''));
 
 /** The fields a records module says its records hold (`export const fields = [...]`), or null. */
 export function fieldsOfModule(text) {

@@ -46,7 +46,7 @@ export function aboutFile(key, text = '') {
   if (key === '/package.json') return 'What npm installs (dependencies), and the commands (scripts: npm run dev, npm start). "zubra": { "data": "DATA_DIR" } says where the app keeps its records. A change here takes effect when the helper is started again, and packages are installed again (Run, Install its packages).';
   if (/^\/records\/[^/]+\.js$/.test(key)) {
     const fields = fieldsOfModule(text);
-    return `Records: ${name.replace(/\.js$/, '')}, a list kept in a JSON file in data/ (a copy of it when the Builder runs the app).${fields ? ` Each record holds ${fields.join(', ')}, an id, and when it was added.` : ''} Forms add to it (add), pages read it (all). It runs on the server only. Add what you need: a remove or an update, or a database instead.`;
+    return `Records: ${name.replace(/\.js$/, '')}, a list kept in a JSON file in data/ (a copy of it when the Builder runs the app).${fields ? ` Each record holds ${fields.join(', ')}, an id, and when it was added.` : ''} Forms add to it (add), pages read it (all), and signed-in people's Remove takes one away (remove). It runs on the server only. Add what you need: an update, say, or a database instead.`;
   }
   if (name === 'README.md') return 'Notes for people reading the app: how to run it, what each part is. The app doesn\'t read it.';
   if (name === '.gitignore') return 'What git leaves out: what npm installs (node_modules), and the records the app keeps (data).';

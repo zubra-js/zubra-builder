@@ -374,3 +374,28 @@ test('an app that says where its records are runs on a copy of them: its writes 
     await at.done();
   }
 });
+
+test('the secrets an app says it needs are made up for each run of it; system, Node and npm settings never are', async () => {
+  const { secretsOf } = await import('../helper/main.js');
+  assert.deepEqual(secretsOf({ zubra: { secrets: ['SESSION_SECRET', 'PATH', 'NODE_OPTIONS', 'npm_config_registry', 'HOST', 'lower', 'X', 'API_KEY', 'API_KEY'] } }), ['SESSION_SECRET', 'API_KEY']);
+  assert.deepEqual(secretsOf({}), []);
+  const app = "import { createServer } from 'node:http';\nconsole.log('secret ' + (process.env.SESSION_SECRET ?? 'none').length + ' path ' + (process.env.PATH ? 'kept' : 'none'));\ncreateServer((q, s) => s.end('ok')).listen(Number(process.env.PORT), process.env.HOST);\n";
+  const at = await another({ 'package.json': JSON.stringify({ scripts: { start: 'node app.js', test: 'node app.js' }, zubra: { secrets: ['SESSION_SECRET'] } }), 'app.js': app });
+  try {
+    const lines = async (action) => {
+      const { json } = await at.call('/run', { action, fingerprint: at.print(), confirm: true });
+      for (let i = 0; i < 100; i++) {
+        const out = (await at.call('/output', { run: json.run, since: 0 })).json;
+        const line = out.lines.find((l) => l.startsWith('secret '));
+        if (line) { await at.call('/stop', { run: json.run }); return line; }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return null;
+    };
+    assert.equal(await lines('start'), 'secret 43 path kept');
+    // Only for the app the helper starts, not its tests.
+    assert.equal(await lines('test'), 'secret 4 path kept');
+  } finally {
+    await at.done();
+  }
+});
