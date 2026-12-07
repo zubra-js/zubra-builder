@@ -3,7 +3,7 @@
 // from the Code view, wired into the app's menu and using its building blocks.
 import { expect, test } from '@playwright/test';
 import { appPlan } from '../src/core/starter.js';
-import { builderState, openBuilder, openFolder, stored } from './helpers.js';
+import { builderState, openBuilder, openFolder, stored, writeOutside } from './helpers.js';
 
 /** Whether a path is in the private file system's project folder: a file, a folder, or nothing. */
 const there = (page, path) => page.evaluate(async (path) => {
@@ -305,4 +305,78 @@ test('records in an app that didn\'t say where its data is: it says so in the sa
   await expect.poll(() => there(page, 'records/messages.js')).toBe('gone');
   expect(JSON.parse(await stored(page, 'package.json')).zubra).toBeUndefined();
   expect(await stored(page, '.gitignore')).toBe('node_modules\n');
+});
+
+test('Code opens the app\'s other files: server.js, package.json, records; edit, save, undo; a JSON mistake is shown where it is', async ({ page }) => {
+  const errors = await openBuilder(page);
+  const files = appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] });
+  files['.env'] = 'SECRET=ZB_CANARY_SECRET_7d1f\n';
+  files['package-lock.json'] = '{}\n';
+  await openFolder(page, files);
+  const design = (await builderState(page)).entry;
+  await page.locator('#view-code button').click();
+  const list = page.locator('#code-files');
+  for (const name of ['server.js', 'package.json', 'README.md', '.gitignore']) await expect(list.getByText(name, { exact: true }).first()).toBeVisible();
+  // Never a secret, never the lock file.
+  await expect(list.getByText('.env', { exact: true })).toHaveCount(0);
+  await expect(list.getByText('package-lock.json', { exact: true })).toHaveCount(0);
+  // server.js: its code, what it is for; no preview or outputs.
+  await list.getByText('server.js', { exact: true }).click();
+  await expect(page.locator('#code-file')).toHaveText('/server.js');
+  await expect(page.locator('#code-host .cm-content')).toContainText('createRouter');
+  await expect(page.locator('#output-about')).toContainText('The app\'s server');
+  await expect(page.locator('[data-tab]')).toHaveCount(0);
+  // Edit, save, undo: one step, the bytes back.
+  const before = await stored(page, 'server.js');
+  await page.locator('#code-host .cm-line', { hasText: 'const port = Number' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' // the port');
+  await expect(page.locator('#code-dirty')).toBeVisible();
+  await page.locator('#code-save button').click();
+  await expect.poll(() => stored(page, 'server.js')).toContain('// the port');
+  await page.locator('#undo').click();
+  await expect.poll(() => stored(page, 'server.js')).toBe(before);
+  await expect(page.locator('#code-host .cm-content')).not.toContainText('// the port');
+  // package.json: a mistake is shown at its line, before saving.
+  await list.getByText('package.json', { exact: true }).click();
+  await expect(page.locator('#code-file')).toHaveText('/package.json');
+  await page.locator('#code-host .cm-line', { hasText: '"private": true' }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Backspace');
+  // The comma gone at the end of line 3: line 4 is where it stops being JSON.
+  await expect(page.locator('#code-problems')).toContainText('Line 4: Not valid JSON: "," or "}" expected');
+  await page.keyboard.type(',');
+  await expect(page.locator('#code-problems')).toHaveCount(0);
+  // Ctrl+Z in the editor stays in the open file: it never brings back another file's text.
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('#code-host .cm-content')).toContainText('"private": true');
+  await expect(page.locator('#code-host .cm-content')).not.toContainText('createRouter');
+  // A file read, then changed by another editor: opened again as it is now.
+  await list.getByText('README.md', { exact: true }).first().click();
+  await expect(page.locator('#code-file')).toHaveText('/README.md');
+  await writeOutside(page, 'README.md', '# Changed elsewhere\n');
+  await list.getByText('package.json', { exact: true }).click();
+  await expect(page.locator('#code-file')).toHaveText('/package.json');
+  await list.getByText('README.md', { exact: true }).first().click();
+  await expect(page.locator('#code-host .cm-content')).toContainText('Changed elsewhere');
+  await expect(page.locator('#status')).toContainText('/README.md changed outside the Builder');
+  // A file that can't be read (deleted outside): the open file stays open.
+  await page.evaluate(async () => {
+    const project = await (await navigator.storage.getDirectory()).getDirectoryHandle('project');
+    await project.removeEntry('.gitignore');
+  });
+  await list.getByText('.gitignore', { exact: true }).click();
+  await expect(page.locator('#status')).toContainText("Can't open /.gitignore");
+  await expect(page.locator('#code-file')).toHaveText('/README.md');
+  await expect(list.getByText('.gitignore', { exact: true })).toHaveCount(0);
+  // Back to a component: its tabs again; Design still has the component it had.
+  await list.getByText('home-page.zb', { exact: true }).click();
+  await expect(page.locator('#code-file')).toHaveText('/components/home-page.zb');
+  await expect(page.locator('[data-tab="explain"]')).toBeVisible();
+  await page.locator('#view-design button').click();
+  expect((await builderState(page)).entry).toBe('/components/home-page.zb');
+  expect(design).toBeTruthy();
+  expect(errors).toEqual([]);
 });
