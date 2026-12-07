@@ -13,6 +13,7 @@
   @fires pickingchange - "Select in preview" was switched; `detail` is whether it is on.
   @fires saveas - Save as… was pressed.
   @fires variantschange - "Show variants" was switched; `detail` is whether it is on.
+  @fires viewchange - Map or Design was picked; `detail` is `'map'` or `'design'`.
 -->
 <script>
   import { emit } from '@zubra/runtime'
@@ -23,6 +24,7 @@
   import 'zubra-ui/components/toggle-switch.zb'
   import 'zubra-ui/components/tree-view.zb'
   import './builder-inspector.zb'
+  import './builder-map.zb'
 
   // A click, or Enter or Space, on the tree item of the file already open (the tree sends no
   // change for it).
@@ -50,10 +52,19 @@
   /* position: the inspector holds absolutely placed bits (copy-button's hidden status); without a
      containing block here they stretch the page, and the whole Builder scrolls away. */
   .inspector { grid-area: inspector; overflow: auto; position: relative; padding: 0.75rem 1rem; border-left: 1px solid var(--border); }
+  .views { display: flex; gap: 0.25rem; align-self: center; }
+  .map-pane { min-height: 0; overflow: hidden; }
+  .panes[hidden], .map-pane[hidden] { display: none; }
 </style>
-<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral">
+<builder-app heading="" components={[]} component="" can-undo={false} can-redo={false} picking={true} library={false} files={[]} expanded={[]} current="" problems="" status="" tone="neutral" view="design" opened={false} from-map={false} variants={false}>
   <header class="bar">
     <strong class="brand">Zubra Builder</strong>
+    <!-- Map: how the opened app is made. Design: the editor. -->
+    <div role="group" aria-label="View" class="views">
+      <action-button id="view-map" variant={view === 'map' ? 'primary' : 'outline'} size="sm" disabled={!opened} onclick={() => emit('viewchange', 'map')}>Map</action-button>
+      <action-button id="view-design" variant={view === 'design' ? 'primary' : 'outline'} size="sm" onclick={() => emit('viewchange', 'design')}>Design</action-button>
+    </div>
+    <action-button zb-if={fromMap && view === 'design'} id="back-to-map" variant="ghost" size="sm" onclick={() => emit('viewchange', 'map')}>Back to the map</action-button>
     <span id="title" class="title">{heading}</span>
     <select-field id="component" class="pick" label="Zubra UI component" placeholder="Open a component…" options={components} value={component} onvaluechange={(event) => event.detail && emit('componentopen', event.detail)}></select-field>
     <action-button id="open-folder" variant="outline" size="sm" onclick={() => emit('folderopen')}>Open folder…</action-button>
@@ -62,11 +73,14 @@
       <action-button id="undo" variant="ghost" size="sm" disabled={!canUndo} onpointerdown={() => emit('historypress')} onclick={() => emit('undo')}>Undo</action-button>
       <action-button id="redo" variant="ghost" size="sm" disabled={!canRedo} onpointerdown={() => emit('historypress')} onclick={() => emit('redo')}>Redo</action-button>
     </div>
-    <toggle-switch id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
-    <toggle-switch id="variants" label="Show variants" checked={false} oncheckedchange={(event) => emit('variantschange', event.detail)}></toggle-switch>
+    <toggle-switch zb-if={view === 'design'} id="picking" label="Select in preview" checked={picking} oncheckedchange={(event) => emit('pickingchange', event.detail)}></toggle-switch>
+    <toggle-switch zb-if={view === 'design'} id="variants" label="Show variants" checked={variants} oncheckedchange={(event) => emit('variantschange', event.detail)}></toggle-switch>
     <action-button zb-if={library} id="save-as" variant="ghost" size="sm" onclick={() => emit('saveas')}>Save as…</action-button>
   </header>
-  <main class="panes">
+  <section id="map-pane" class="map-pane" hidden={view !== 'map'} aria-label="Map">
+    <builder-map id="map"></builder-map>
+  </section>
+  <main class="panes" hidden={view === 'map'}>
     <nav zb-if={files.length > 0} id="files-pane" class="files" aria-label="Files">
       <!-- The tree sends no change for the file already open: a click on it is reported too (the Builder then selects its component). -->
       <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)} onclick={pickedAgain} onkeydown={pickedAgain}></tree-view>

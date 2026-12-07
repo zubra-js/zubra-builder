@@ -1,0 +1,25 @@
+<!--
+  Everything the bakery makes, each with its own page.
+-->
+<script lang="ts">
+  'use route'
+
+  export async function load() {
+    return {
+      title: 'Menu',
+      items: [
+        { slug: 'sourdough', name: 'Sourdough loaf' },
+        { slug: 'cinnamon-bun', name: 'Cinnamon bun' },
+        { slug: 'rye', name: 'Dark rye' },
+      ],
+    }
+  }
+</script>
+<menu-page items={[]}>
+  <h1>Menu</h1>
+  <ul>
+    <zb-each items={items} as="item" key={item.slug}>
+      <li><a href={`/menu/${item.slug}`}>{item.name}</a></li>
+    </zb-each>
+  </ul>
+</menu-page>

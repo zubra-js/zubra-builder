@@ -1,0 +1,27 @@
+<!--
+  The shop's own frame: customers see the bakery's front window, not the staff menu.
+-->
+<script lang="ts">
+  'use layout /shop root'
+
+  export async function load({ context }) {
+    return { basketCount: await context.catalog.basketCount() }
+  }
+</script>
+<style>
+  :host { display: block; min-height: 100vh; background: #fffaf3; color: #2b211b; font-family: Georgia, serif; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 1rem 2rem; border-bottom: 2px solid #e8d9c5; }
+  header a { color: inherit; }
+  main { max-width: 56rem; margin: 0 auto; padding: 2rem; }
+  footer { padding: 2rem; text-align: center; font-size: 0.85rem; color: #6b6159; }
+</style>
+<shop-layout basket-count={0}>
+  <header>
+    <a href="/shop"><strong>Corner Bakery</strong> · order for pick-up</a>
+    <a href="/shop/cart">Basket ({basketCount})</a>
+  </header>
+  <main>
+    <zb-slot></zb-slot>
+  </main>
+  <footer>Open 7am to 3pm, Tuesday to Sunday.</footer>
+</shop-layout>

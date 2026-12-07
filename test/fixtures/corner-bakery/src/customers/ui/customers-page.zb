@@ -1,0 +1,49 @@
+<!--
+  Everyone who has ordered, with a search and a form to add someone by hand.
+-->
+<script lang="ts">
+  'use route /customers'
+  import '../../shared/ui/parts/page-head.zb'
+  import '../../shared/ui/parts/flash-note.zb'
+  import '../../shared/ui/parts/empty-note.zb'
+
+  export async function load({ context, url }) {
+    context.guard()
+    const search = url.searchParams.get('q') ?? ''
+    return {
+      title: 'Customers',
+      search,
+      customers: await context.customers.list(search),
+      canEdit: context.can.editCustomers,
+      done: url.searchParams.get('done') ?? '',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  ul { padding: 0; list-style: none; }
+  li { padding: 0.5rem 0; border-bottom: 1px solid #eadfd2; }
+  .add { display: grid; gap: 0.5rem; max-width: 24rem; margin-top: 2rem; }
+</style>
+<customers-page search="" customers={[]} can-edit={false} done="" problem="">
+  <page-head heading="Customers">
+    <form method="get" action="/customers" role="search">
+      <input name="q" value={search} aria-label="Search customers">
+      <button type="submit">Search</button>
+    </form>
+  </page-head>
+  <flash-note done={done} problem={problem}></flash-note>
+  <empty-note zb-if={customers.length === 0} message="No customers match."></empty-note>
+  <ul zb-else>
+    <zb-each items={customers} as="customer" key={customer.id}>
+      <li><a href={`/customers/${customer.id}`}>{customer.name}</a> {customer.phone}</li>
+    </zb-each>
+  </ul>
+  <form zb-if={canEdit} class="add" method="post" action="/customers">
+    <h2>Add a customer</h2>
+    <label>Name <input name="name" required></label>
+    <label>Email <input name="email" type="email"></label>
+    <label>Phone <input name="phone" type="tel"></label>
+    <button type="submit">Add customer</button>
+  </form>
+</customers-page>

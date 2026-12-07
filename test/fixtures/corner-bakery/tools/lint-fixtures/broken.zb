@@ -1,0 +1,6 @@
+<!--
+  A block the lint check must refuse: its root element is never closed. Kept here, outside src/,
+  so the lint's own test has something to fail on.
+-->
+<broken-block label="">
+  <p>{label</p>

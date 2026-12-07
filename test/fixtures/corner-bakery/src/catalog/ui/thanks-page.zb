@@ -1,0 +1,21 @@
+<!--
+  After placing an order: its number and when to come.
+-->
+<script lang="ts">
+  'use route /shop/thanks'
+  import '../../shared/ui/zubra/live-pill.zb'
+
+  export async function load({ url }) {
+    return {
+      title: 'Thank you',
+      number: url.searchParams.get('number') ?? '',
+      pickup: url.searchParams.get('pickup') ?? '',
+    }
+  }
+</script>
+<thanks-page number="" pickup="">
+  <h1>Thank you</h1>
+  <p zb-if={number}>Your order number is <strong>{number}</strong>.</p>
+  <live-pill zb-if={pickup} label="Pick up" time={pickup} tone="success"></live-pill>
+  <p>We'll send a message when it's ready. <a href="/shop">Back to the shop</a></p>
+</thanks-page>

@@ -1,0 +1,46 @@
+<!--
+  Sales by day for the owner, with a link to download them as a spreadsheet.
+-->
+<script lang="ts">
+  'use route /reports'
+  import { redirect } from '@zubra/router'
+  import '../../shared/ui/parts/page-head.zb'
+  import '../../shared/ui/parts/empty-note.zb'
+
+  export async function load({ context, url }) {
+    context.guard()
+    if (!context.can.viewReports) return redirect('/orders')
+    const to = url.searchParams.get('to') ?? new Date().toISOString().slice(0, 10)
+    const from = url.searchParams.get('from') ?? to.slice(0, 8) + '01'
+    return {
+      title: 'Reports',
+      from,
+      to,
+      days: await context.reports.salesByDay(from, to),
+    }
+  }
+</script>
+<style>
+  table { border-collapse: collapse; }
+  th, td { padding: 0.4rem 0.75rem; border-bottom: 1px solid #eadfd2; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+</style>
+<reports-page from="" to="" days={[]}>
+  <page-head heading="Sales" lede={`${from} to ${to}`}>
+    <a href={`/reports/sales.csv?from=${from}&to=${to}`}>Download as CSV</a>
+  </page-head>
+  <form method="get" action="/reports">
+    <label>From <input type="date" name="from" value={from}></label>
+    <label>To <input type="date" name="to" value={to}></label>
+    <button type="submit">Show</button>
+  </form>
+  <empty-note zb-if={days.length === 0} message="No sales in these days."></empty-note>
+  <table zb-else>
+    <thead><tr><th>Day</th><th>Orders</th><th>Total</th></tr></thead>
+    <tbody>
+      <zb-each items={days} as="day" key={day.day}>
+        <tr><td>{day.day}</td><td>{day.orders}</td><td>{day.total}</td></tr>
+      </zb-each>
+    </tbody>
+  </table>
+</reports-page>

@@ -20,6 +20,7 @@ import { loadCompiler } from './compiler.js';
 import { inspectorRows } from './inspector.js';
 import { instanceFor } from './instance.js';
 import { usageOf, variantsOf } from './usage.js';
+import { mapViewOf } from './map-view.js';
 
 const app = document.querySelector('builder-app');
 
@@ -534,6 +535,7 @@ async function edit({ workspace, key }, label, make) {
   // The file this edit is for, in its workspace, even if another file is opened while it is written.
   try {
     const result = await workspace.edit(key, make, label);
+    if (result.changed) state.mapStale = true; // the Map reads the app again when it is next shown
     if (!result.changed) status('No change.');
     else {
       const lines = changedLines(result.before, result.after);
@@ -599,6 +601,7 @@ async function openLibrary(name) {
     app.files = [];
   }
   app.heading = `Zubra UI · ${name}`;
+  app.opened = true;
   app.component = name;
   await openFile(key);
 }
@@ -627,6 +630,9 @@ async function openDirectory(handle) {
   state.keys = await state.workspace.keys();
   state.mode = 'folder';
   app.heading = handle.name;
+  app.opened = true;
+  state.folderHandle = handle;
+  state.map = null; // another app: its map is read when the Map is opened
   app.component = '';
   app.files = treeOf(state.keys);
   app.expanded = state.keys.flatMap((key) => key.split('/').slice(1, -1).map((_, i, parts) => `/${parts.slice(0, i + 1).join('/')}`));
@@ -741,6 +747,58 @@ async function saveAs() {
   status(`Saved a copy as ${handle.name}.`, 'success');
 }
 
+// ---- The Map (plan/decisions/0003-system-mode.md) --------------------------------------------
+
+const mapView = () => app.querySelector('builder-map');
+let mapWorker = null;
+let mapRequests = 0;
+
+/**
+ * Read the opened app into a map, in the worker (src/app/system-worker.js): the folder's handle,
+ * or, for Zubra UI by name, the library's texts. Nothing in the app is run or written.
+ */
+async function buildMap() {
+  const view = mapView();
+  if (!view || !state.workspace) return;
+  const id = ++mapRequests;
+  const forWorkspace = state.workspace;
+  Object.assign(view, { loading: true, error: '' });
+  mapWorker ??= new Worker(new URL('./system-worker.js', import.meta.url), { type: 'module' });
+  const source = state.mode === 'folder' ? { handle: state.folderHandle } : { files: librarySources };
+  const answer = await new Promise((resolve) => {
+    const listen = (event) => {
+      if (event.data?.id !== id) return;
+      mapWorker.removeEventListener('message', listen);
+      resolve(event.data);
+    };
+    mapWorker.addEventListener('message', listen);
+    mapWorker.postMessage({ id, ...source });
+  });
+  if (id !== mapRequests) return; // a later reading overtook this one
+  state.map = answer.map ?? null;
+  state.mapFor = forWorkspace;
+  state.mapStale = false;
+  view.loading = false;
+  view.error = answer.error ?? '';
+  if (state.map && !state.map.pages.some((page) => page.key === state.mapSelected)) state.mapSelected = null;
+  renderMap();
+}
+
+/** Give the Map view what the map says (src/app/map-view.js). */
+function renderMap() {
+  const view = mapView();
+  if (view && state.map) Object.assign(view, mapViewOf(state.map, state.mapSelected));
+}
+
+/** Map or Design. The map is read when it is first shown, and again after the app changed. */
+async function setView(view) {
+  if (view !== 'map' && view !== 'design') return;
+  if (view === 'map' && !app.opened) return;
+  state.view = view;
+  app.view = view;
+  if (view === 'map' && (!state.map || state.mapFor !== state.workspace || state.mapStale)) await buildMap();
+}
+
 function wire() {
   app.components = libraryIndex.components.map((component) => ({ value: component.name, label: component.name })).sort((a, b) => a.label.localeCompare(b.label));
   app.addEventListener('componentopen', (event) => openLibrary(event.detail));
@@ -774,8 +832,18 @@ function wire() {
     state.picking = Boolean(event.detail);
     post({ zb: 'mode', picking: state.picking });
   });
+  app.addEventListener('viewchange', (event) => setView(event.detail));
+  app.addEventListener('pageselect', (event) => { state.mapSelected = event.detail; renderMap(); });
+  app.addEventListener('designpage', async (event) => {
+    if (typeof event.detail !== 'string' || !state.keys.includes(event.detail)) return;
+    app.fromMap = true;
+    await setView('design');
+    if (event.detail !== state.entry) await openFile(event.detail);
+  });
+  app.addEventListener('refresh', () => buildMap());
   app.addEventListener('variantschange', (event) => {
     state.variants = Boolean(event.detail);
+    app.variants = state.variants;
     refresh();
   });
   // Edits to the Zubra UI copy live only in this page: leaving it asks first.
@@ -819,5 +887,6 @@ window.zubraBuilder = {
   })(),
   openLibrary: (name) => openLibrary(name),
   openDirectory: (handle) => openDirectory(handle),
-  state: () => ({ mode: state.mode, entry: state.entry, selection: state.selection, canUndo: Boolean(state.workspace?.canUndo), canRedo: Boolean(state.workspace?.canRedo), text: state.entry ? state.workspace.files.get(state.entry) : null }),
+  map: () => state.map,
+  state: () => ({ view: state.view ?? 'design', mode: state.mode, entry: state.entry, selection: state.selection, canUndo: Boolean(state.workspace?.canUndo), canRedo: Boolean(state.workspace?.canRedo), text: state.entry ? state.workspace.files.get(state.entry) : null }),
 };

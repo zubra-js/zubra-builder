@@ -1,0 +1,12 @@
+<!--
+  An order's or a line's state as a small coloured word.
+-->
+<style>
+  span { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #efe8df; }
+  .ready, .done { background: #e7f5ea; color: #1d5b2c; }
+  .baking { background: #fff3d6; color: #7a5200; }
+  .cancelled { background: #f1f1f1; color: #666; }
+</style>
+<state-badge state="placed">
+  <span class={state}>{state}</span>
+</state-badge>

@@ -1,0 +1,61 @@
+<!--
+  One order: what's on it, where each line is in the kitchen, and what the counter can do next.
+-->
+<script lang="ts">
+  'use route /orders/:id'
+  import { notFound } from '@zubra/router'
+  import '../../shared/ui/parts/page-head.zb'
+  import '../../shared/ui/parts/flash-note.zb'
+  import '../../shared/ui/parts/state-badge.zb'
+
+  export async function load({ context, params, url }) {
+    context.guard()
+    const order = await context.orders.details(params.id)
+    if (!order) return notFound()
+    return {
+      title: `Order ${order.number}`,
+      order,
+      canEdit: context.can.editOrders,
+      canRefund: context.can.refund,
+      done: url.searchParams.get('done') ?? '',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 1.5rem 0; }
+  li { padding: 0.35rem 0; }
+</style>
+<order-page order={{}} can-edit={false} can-refund={false} done="" problem="">
+  <page-head heading={`Order ${order.number}`} lede={`${order.customerName} · pick up ${order.pickupOn}`}>
+    <state-badge state={order.state}></state-badge>
+  </page-head>
+  <flash-note done={done} problem={problem}></flash-note>
+  <ul>
+    <zb-each items={order.lines ?? []} as="line" key={line.id}>
+      <li>{line.quantity} × {line.name} <state-badge state={line.state}></state-badge></li>
+    </zb-each>
+  </ul>
+  <div zb-if={canEdit} class="actions">
+    <form method="post" action={`/orders/${order.id}/ready`}>
+      <button type="submit">Mark as ready</button>
+    </form>
+    <form method="post" action={`/orders/${order.id}/paid`}>
+      <button type="submit">Paid</button>
+    </form>
+    <form method="post" action={`/orders/${order.id}/cancel`}>
+      <button type="submit">Cancel order</button>
+    </form>
+    <form zb-if={canRefund} method="post" action={`/orders/${order.id}/refund`}>
+      <button type="submit">Refund</button>
+    </form>
+    <a href={`/orders/${order.id}/receipt.pdf`}>Receipt (PDF)</a>
+  </div>
+  <form zb-if={canEdit} method="post" action={`/orders/${order.id}/lines`}>
+    <label>Product <input name="product" required></label>
+    <label>How many <input name="quantity" type="number" min="1" value="1"></label>
+    <label>Price in pence <input name="price" type="number" min="0"></label>
+    <button type="submit">Add to order</button>
+  </form>
+  <a href={`/customers/${order.customerId}`}>About {order.customerName}</a>
+</order-page>

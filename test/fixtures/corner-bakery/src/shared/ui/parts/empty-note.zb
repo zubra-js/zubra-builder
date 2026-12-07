@@ -1,0 +1,13 @@
+<!--
+  Shown where a list has nothing in it yet.
+-->
+<script lang="ts">
+  // This block was once the menu page, with 'use route /old-menu' at the top. It is a block now.
+  const example = "'use route /draft-menu'"
+</script>
+<style>
+  p { padding: 1.5rem; text-align: center; color: var(--muted-foreground, #6b6159); border: 1px dashed var(--border, #d8cfc4); border-radius: 0.5rem; }
+</style>
+<empty-note message="Nothing here yet.">
+  <p data-example={example}>{message}</p>
+</empty-note>

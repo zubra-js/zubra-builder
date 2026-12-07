@@ -1,0 +1,16 @@
+{
+  "name": "bakery-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The corner bakery's public web site: menu, about, visiting. An invented test fixture for the Zubra Builder.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@zubra/compiler": "6.0.6",
+    "@zubra/router": "6.0.6",
+    "@zubra/runtime": "6.0.6",
+    "@zubra/server": "6.0.6"
+  }
+}

@@ -1,0 +1,14 @@
+<!--
+  Who bakes, and how.
+-->
+<script lang="ts">
+  'use route'
+
+  export async function load() {
+    return { title: 'About us' }
+  }
+</script>
+<about-page>
+  <h1>About us</h1>
+  <p>Two bakers, one oven, and a sourdough starter older than the shop.</p>
+</about-page>

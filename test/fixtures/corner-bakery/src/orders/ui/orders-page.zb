@@ -1,0 +1,45 @@
+<!--
+  The day's orders, by number, with their state. Pick another day at the top.
+-->
+<script lang="ts">
+  'use route /orders'
+  import '../../shared/ui/parts/page-head.zb'
+  import '../../shared/ui/parts/state-badge.zb'
+  import '../../shared/ui/parts/empty-note.zb'
+
+  export async function load({ context, url }) {
+    context.guard()
+    const day = url.searchParams.get('day') ?? new Date().toISOString().slice(0, 10)
+    return {
+      title: 'Orders',
+      day,
+      orders: await context.orders.list(day),
+    }
+  }
+</script>
+<style>
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 0.5rem; border-bottom: 1px solid #eadfd2; text-align: left; }
+</style>
+<orders-page day="" orders={[]}>
+  <page-head heading="Orders" lede={`Pick-ups on ${day}`}>
+    <form method="get" action="/orders">
+      <input type="date" name="day" value={day} aria-label="Day">
+      <button type="submit">Show</button>
+    </form>
+  </page-head>
+  <empty-note zb-if={orders.length === 0} message="No orders for this day."></empty-note>
+  <table zb-else>
+    <thead><tr><th>Number</th><th>Customer</th><th>State</th><th>Total</th></tr></thead>
+    <tbody>
+      <zb-each items={orders} as="order" key={order.id}>
+        <tr>
+          <td><a href={`/orders/${order.id}`}>{order.number}</a></td>
+          <td>{order.customerName}</td>
+          <td><state-badge state={order.state}></state-badge></td>
+          <td>{order.total}</td>
+        </tr>
+      </zb-each>
+    </tbody>
+  </table>
+</orders-page>

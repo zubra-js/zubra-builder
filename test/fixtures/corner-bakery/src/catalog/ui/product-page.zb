@@ -1,0 +1,36 @@
+<!--
+  One thing the bakery sells, with "Add to basket". The form's address comes from load, so the
+  same block could post somewhere else later.
+-->
+<script lang="ts">
+  'use route /shop/:slug'
+  import { notFound } from '@zubra/router'
+  import '../../shared/ui/parts/flash-note.zb'
+
+  export async function load({ context, params, url }) {
+    const product = await context.catalog.product(params.slug)
+    if (!product) return notFound()
+    return {
+      title: product.name,
+      product,
+      cart: context.cartId,
+      target: '/shop/cart/add',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  form { display: flex; gap: 0.5rem; align-items: end; }
+</style>
+<product-page product={{}} cart="" target="" problem="">
+  <a href="/shop">Back to the shop</a>
+  <h1>{product.name}</h1>
+  <p>{product.description}</p>
+  <flash-note problem={problem}></flash-note>
+  <form method="post" action={target}>
+    <input type="hidden" name="cart" value={cart}>
+    <input type="hidden" name="slug" value={product.slug}>
+    <label>How many <input name="quantity" type="number" min="1" max="48" value="1"></label>
+    <button type="submit">Add to basket</button>
+  </form>
+</product-page>

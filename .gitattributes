@@ -1,0 +1,2 @@
+# Test fixtures are stored byte for byte: some plant CRLF, a byte-order mark or Latin-1 on purpose.
+test/fixtures/** -text

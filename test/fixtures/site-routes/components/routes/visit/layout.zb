@@ -1,0 +1,19 @@
+<!--
+  Around the visiting pages: the address and opening hours stay beside them.
+-->
+<script lang="ts">
+  'use layout'
+</script>
+<style>
+  .visit { display: grid; grid-template-columns: 1fr 14rem; gap: 2rem; }
+  aside { padding: 1rem; background: #f6ede1; border-radius: 0.5rem; }
+</style>
+<visit-layout>
+  <div class="visit">
+    <div><zb-slot></zb-slot></div>
+    <aside>
+      <p><strong>Corner Bakery</strong><br>1 Mill Lane</p>
+      <p>Tuesday to Sunday, 7am to 3pm</p>
+    </aside>
+  </div>
+</visit-layout>

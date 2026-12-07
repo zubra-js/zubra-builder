@@ -1,0 +1,22 @@
+<!--
+  One thing from the menu.
+-->
+<script lang="ts">
+  'use route'
+  import { notFound } from '@zubra/router'
+
+  export async function load({ params }) {
+    const NAMES: Record<string, string> = {
+      'sourdough': 'Sourdough loaf',
+      'cinnamon-bun': 'Cinnamon bun',
+      'rye': 'Dark rye',
+    }
+    const name = NAMES[params.item]
+    if (!name) return notFound()
+    return { title: name, name }
+  }
+</script>
+<menu-item-page name="">
+  <h1>{name}</h1>
+  <p><a href="/menu">Back to the menu</a></p>
+</menu-item-page>
