@@ -394,8 +394,21 @@ test('New: sign-in for people, as one change; then a page only signed-in people 
   await page.locator('#new-keep input').fill('messages');
   await page.locator('#new-make button').click();
   await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-form.zb');
-  // Sign-in for people: says what it writes; asks for nothing else.
+  // A page of the app's own at an address sign-in has a page at: sign-in writes nothing.
   await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('page');
+  await page.locator('#new-name input').fill('my-account-page');
+  await page.locator('#new-address input').fill('/account');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/my-account-page.zb');
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('people');
+  await page.locator('#new-make button').click();
+  await expect(page.locator('#status')).toContainText('/components/my-account-page.zb is already the page at /account');
+  expect(await there(page, 'people/people.js')).toBe('gone');
+  await page.locator('#undo').click();
+  await expect.poll(() => there(page, 'components/my-account-page.zb')).toBe('gone');
+  // Sign-in for people: says what it writes; asks for nothing else.
   await page.locator('#new-kind select').selectOption('people');
   await expect(page.locator('#new-people')).toContainText('people/people.js');
   await expect(page.locator('#new-name')).toHaveCount(0);
@@ -404,6 +417,10 @@ test('New: sign-in for people, as one change; then a page only signed-in people 
   await expect(page.locator('#status')).toContainText('Sign-in added');
   expect(await stored(page, 'people/people.js')).toContain('scrypt');
   expect(await stored(page, 'components/sign-up-page.zb')).toContain("'use route /sign-up'");
+  expect(await stored(page, 'components/account-page.zb')).toContain('export async function signOutEverywhere');
+  expect(await stored(page, 'components/people-page.zb')).toContain('if (!people.isOwner(person))');
+  expect(await stored(page, 'components/reset-page.zb')).toContain("'use route /reset'");
+  expect(await stored(page, 'people/reset-link.js')).toContain("import { resetLink } from './people.js';");
   expect(await stored(page, 'server.js')).toContain("import { context } from './people/people.js';");
   expect(JSON.parse(await stored(page, 'package.json')).zubra).toEqual({ data: 'DATA_DIR', secrets: ['SESSION_SECRET'] });
   expect(await stored(page, 'components/app.zb')).toContain('<a href="/sign-in"');
@@ -430,7 +447,7 @@ test('New: sign-in for people, as one change; then a page only signed-in people 
   await expect.poll(() => there(page, 'components/inbox-page.zb')).toBe('gone');
   await page.locator('#undo').click();
   await expect.poll(() => there(page, 'people/people.js')).toBe('gone');
-  expect(await there(page, 'components/sign-in-page.zb')).toBe('gone');
+  for (const gone of ['components/sign-in-page.zb', 'components/account-page.zb', 'components/people-page.zb', 'components/reset-page.zb', 'people/reset-link.js']) expect(await there(page, gone)).toBe('gone');
   expect(await stored(page, 'server.js')).toBe(serverBefore);
   expect(await stored(page, 'components/app.zb')).not.toContain('/sign-in');
   expect(JSON.parse(await stored(page, 'package.json')).zubra).toEqual({ data: 'DATA_DIR' });

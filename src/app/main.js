@@ -12,7 +12,8 @@ import { addedErrors, compileErrors, EditRefused, findAttribute } from '../core/
 import { relativeSpecifier, zbImports } from '../core/imports.js';
 import { addressProblem, appPlan, linkInFrame, suggestedAddress } from '../core/starter.js';
 import { fieldsOfModule, recordsKey, recordsModule, recordsNameProblem, removesRecords } from '../core/records.js';
-import { PEOPLE, peopleModule, SIGN_IN, SIGN_UP, signInPage, signUpPage, wireServer } from '../core/people.js';
+import { PEOPLE, peopleFiles, SIGN_IN, wireServer } from '../core/people.js';
+import { pagesOf } from '../core/system/pages.js';
 import { aboutFile, languageOf, listedFile, problemsOf } from '../core/files.js';
 import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
@@ -1059,10 +1060,26 @@ async function createPeople() {
     status(`server.js couldn't be wired: ${wired.why}. Nothing was written. To wire it yourself: import { context } from './people/people.js', and give context to createActions and createRouter.`, 'danger');
     return;
   }
+  // Its pages' tags and addresses: none the app has already (two components of one tag, or two
+  // pages at one address, and the server refuses to start or answers with one of them).
+  const pages = peopleFiles().filter((made) => made.key.endsWith('.zb'));
+  const routeOf = (text) => /['"]use route\s+(\/[^'"\s]*)['"]/.exec(text)?.[1] ?? null;
+  for (const made of pages) {
+    const tag = scan(made.text).host?.name;
+    const owner = tag ? await tagOwner(tag) : null;
+    if (owner && owner !== made.key) { status(`<${tag}> is already the component in ${owner}, and sign-in writes one of that name: rename yours first. Nothing was written.`, 'danger'); return; }
+  }
+  // The app's addresses as its router places them (a routes/ folder's bare 'use route' too).
+  const wanted = new Set(pages.map((made) => routeOf(made.text)));
+  const texts = {};
+  for (const key of state.keys) {
+    if (!/\.zb(?:\.[jt]sx)?$/.test(key)) continue;
+    try { texts[key] = await state.sources.text(key); } catch { /* unreadable: not placed */ }
+  }
+  const clash = pagesOf(state.compiler, texts, componentsFolder() ?? '/components').pages.find((placed) => wanted.has(placed.pattern));
+  if (clash) { status(`${clash.key} is already the page at ${clash.pattern}, and sign-in has a page there: move yours first. Nothing was written.`, 'danger'); return; }
   const changes = [
-    { key: PEOPLE, text: peopleModule(), create: true },
-    { key: SIGN_IN, text: signInPage(), create: true },
-    { key: SIGN_UP, text: signUpPage(), create: true },
+    ...peopleFiles().map((made) => ({ ...made, create: true })),
     { key: '/server.js', text: wired.text, from: server },
     ...await declareData({ secrets: ['SESSION_SECRET'] }),
   ];
@@ -1082,7 +1099,7 @@ async function createPeople() {
   try {
     await state.workspace.change(changes, 'sign-in');
   } catch (error) {
-    status(error instanceof Conflict ? `${error.key} ${error.key === PEOPLE || error.key === SIGN_IN || error.key === SIGN_UP ? 'is already there' : 'changed outside the Builder'}: nothing was written.` : `Couldn't add sign-in: ${error.message}. Nothing was written.`, 'danger');
+    status(error instanceof Conflict ? `${error.key} ${peopleFiles().some((made) => made.key === error.key) ? 'is already there' : 'changed outside the Builder'}: nothing was written.` : `Couldn't add sign-in: ${error.message}. Nothing was written.`, 'danger');
     return;
   }
   await rescan();
@@ -1090,7 +1107,7 @@ async function createPeople() {
   syncButtons();
   if (codeView()) codeView().creating = false;
   await openFile(SIGN_IN);
-  status(`Sign-in added: /sign-in and /sign-up, accounts in people/people.js (passwords hashed), and server.js tells every page and form who is signed in.${linked ? ` "Sign in" is in ${linked}'s menu.` : ''} New…, a page: "Only for signed-in people". One Undo takes it all away.`, 'success');
+  status(`Sign-in added: /sign-in, /sign-up, /account (a new password, Sign out everywhere) and /people (the owner's: links to set a new password), accounts in people/people.js (passwords hashed), and server.js tells every page and form who is signed in.${linked ? ` "Sign in" is in ${linked}'s menu.` : ''} New…, a page: "Who can see it". One Undo takes it all away.`, 'success');
 }
 
 /** The file whose component is `<tag>`, or null. */

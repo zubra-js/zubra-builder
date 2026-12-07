@@ -21,7 +21,7 @@ The person knows JavaScript. Their sign-in should be code they can read and chan
    - `package.json` says the app needs `SESSION_SECRET` (`"zubra": { "secrets": [...] }`);
    - "Sign in" goes in the menu.
 2. **`people/people.js`**, plain JavaScript:
-   - **Accounts** live in `<DATA_DIR or data>/people.json`, one write at a time.
+   - **Accounts** live in `<DATA_DIR or data>/people.json`, one write at a time. (ADR 0010 moves it to `sign-in/people.json`.)
    - **Passwords** are hashed with `scrypt`, each with a salt of its own, and compared in constant time. A wrong email and a wrong password get the same words, and take the same time.
    - **The first account is the app's owner, and every later one a member.** Anyone can make an account, so being signed in says who someone is, not what they may do. The role is read from `people.json` on the server, never from the visitor.
    - **The session** is a cookie: the account's id and when, HMAC-signed with `SESSION_SECRET`. It is `HttpOnly`, `SameSite=Lax`, and lasts a week. Over https it is `__Host-session` and `Secure`, and only that name is read there, so another subdomain, or plain http, can't plant one. A forged, altered or expired cookie, one signed by another secret, or one for an account that is gone, is nobody.
