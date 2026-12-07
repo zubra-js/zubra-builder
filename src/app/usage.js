@@ -24,8 +24,10 @@ export function usageOf({ key, tag, library }) {
   const file = key.split('/').at(-1);
   const name = file.replace(/\.zb$/, '');
   const path = library ? `./components/${file}` : `.${key}`;
+  // The path as a JavaScript string: a folder named `it's` must not end it early.
+  const quoted = `'${path.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
   return {
-    snippet: `<script>\n  import '${path}'\n</script>\n<${tag}></${tag}>\n`,
+    snippet: `<script>\n  import ${quoted}\n</script>\n<${tag}></${tag}>\n`,
     install: library ? `npx shadcn add ${REGISTRY}/${name}.json` : '',
     from: library ? 'From a file in src/, once it is added:' : 'From a file at the top of this folder:',
   };

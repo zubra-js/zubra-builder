@@ -9,11 +9,12 @@ import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
 import { EditRefused } from '../core/edit.js';
-import { propEdit, propsOf, resetEdit, valueFromInput } from '../core/props.js';
+import { propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
 import { Conflict, directoryStore, memoryStore } from '../core/stores.js';
 import { Workspace } from '../core/workspace.js';
 import { compilePreview, isJsx, previewDocument, previewModules, resolveKey } from '../preview/build.js';
+import { propCommit, resetCommit } from './commit.js';
 import { loadCompiler } from './compiler.js';
 import { inspectorRows } from './inspector.js';
 import { instanceFor } from './instance.js';
@@ -113,7 +114,14 @@ async function closure(entry) {
       files[key] = text;
     } else {
       if (!known.has(key)) return;
-      files[key] = await state.workspace.read(key);
+      try {
+        files[key] = await state.workspace.read(key);
+      } catch (error) {
+        // An import that can't be read (not UTF-8): compilePreview reports the import. The entry
+        // itself, or a file that is gone, goes to the caller.
+        if (key === entry || error?.name === 'NotFoundError') throw error;
+        return;
+      }
     }
     if (isJsx(key)) return; // a JSX component's imports are its own business
     for (const match of files[key].matchAll(IMPORT)) await visit(match[1].startsWith('.') ? resolveKey(key, match[1]) : match[1]);
@@ -147,8 +155,30 @@ function placeholder(heading, text) {
   previewHost().replaceChildren(note);
 }
 
-/** Compile the entry and what it imports, and put it in a fresh sandboxed iframe. */
+/**
+ * Compile the entry and what it imports, and put it in a fresh sandboxed iframe. A file deleted or
+ * renamed outside the Builder meanwhile: the folder is listed again, and the preview built from
+ * what is there.
+ */
 async function refresh() {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await render();
+    } catch (error) {
+      if (error?.name === 'NotFoundError' && state.mode === 'folder' && attempt === 0) {
+        await rescan();
+        continue;
+      }
+      state.preview = null;
+      placeholder('No preview', `The Builder couldn't build the preview of ${state.entry}: ${unreadable(error)}`);
+      status(`Couldn't preview ${state.entry}: ${unreadable(error)}`, 'danger');
+      syncButtons();
+      return;
+    }
+  }
+}
+
+async function render() {
   if (!state.entry) return syncButtons();
   const entry = state.entry;
   const workspace = state.workspace;
@@ -157,8 +187,16 @@ async function refresh() {
   const number = ++state.refreshes;
   const overtaken = () => number !== state.refreshes || state.entry !== entry || state.workspace !== workspace;
   // Files another editor changed since the Builder read them: take their text as it is now.
+  let gone = false;
   for (const key of Object.keys(await closure(entry))) {
-    if (!isPackageKey(key) && await workspace.sync(key)) status(`${key} changed outside the Builder; it's shown as it is now.`);
+    if (isPackageKey(key)) continue;
+    const changed = await workspace.sync(key);
+    if (changed === 'gone') gone = true;
+    else if (changed) status(`${key} changed outside the Builder; it's shown as it is now.`);
+  }
+  if (gone) {
+    await rescan();
+    if (state.entry !== entry) return syncButtons();
   }
   syncButtons();
   const files = await closure(entry);
@@ -235,10 +273,10 @@ addEventListener('message', async (event) => {
     // The innermost mark in the opened file: a tag written in that file. (Marks from other files
     // are the insides of the components it uses.)
     const mark = marks.find(([file]) => file === 0);
-    if (!mark) return;
-    // Marks are offsets in the text this preview was built from.
+    // Marks are offsets in the text this preview was built from. A click on no mark of the
+    // opened file (the stage around the component) selects the component itself.
     const doc = scan(preview.files[preview.entry]);
-    const element = doc.elements.find((e) => e.start === mark[1]);
+    const element = mark ? doc.elements.find((e) => e.start === mark[1]) : doc.host;
     if (!element) return;
     state.selection = { path: pathOf(doc, element) };
     state.errors = {};
@@ -255,6 +293,53 @@ function highlight() {
   post({ zb: 'highlight', at: element ? `0:${element.start}` : null });
 }
 
+/**
+ * Select the tag at `path` in the opened file (the inspector's trail: the component, and each tag
+ * between it and the selection). A path that names no tag under the component selects nothing.
+ */
+async function selectPath(path) {
+  if (!state.entry || !Array.isArray(path) || path.length > 256 || !path.every((n) => Number.isInteger(n) && n >= 0)) return;
+  const doc = scan(await state.workspace.read(state.entry));
+  const element = elementAtPath(doc, path);
+  if (!element || !(element === doc.host || ancestors(element).includes(doc.host))) return;
+  state.selection = { path: pathOf(doc, element) };
+  state.errors = {};
+  state.devtools = null;
+  await showSelection();
+}
+
+/** Select the parent of the selected tag, up to the opened file's component. */
+async function selectParent() {
+  if (!state.entry || !state.selection) return;
+  const doc = scan(await state.workspace.read(state.entry));
+  const element = elementAtPath(doc, state.selection.path);
+  if (!element || element === doc.host || !element.parent) return;
+  await selectPath(pathOf(doc, element.parent));
+}
+
+/**
+ * Whether a key press is typing in a field, so Ctrl+Z is the field's own undo. A select menu has
+ * no undo of its own: never. An inspector field that shows what the file holds (its edit was
+ * written, nothing new typed): not either, so Ctrl+Z right after an edit undoes the edit.
+ */
+function isTyping(path) {
+  const field = path.find((node) => node instanceof HTMLElement && (node.isContentEditable || /^(input|textarea)$/i.test(node.tagName)));
+  if (!field) return false;
+  if (field.isContentEditable) return true;
+  const textual = field.tagName === 'TEXTAREA' || ['text', 'number', 'search', 'url', 'email', 'tel', 'password'].includes(field.type);
+  if (!textual) return false; // a checkbox, radio or range: no text to undo
+  const row = path.find((node) => node instanceof HTMLElement && node.dataset?.prop);
+  const shown = row && inspector()?.rows?.find((r) => r.name === row.dataset.prop);
+  return !(shown && field.value === String(shown.value ?? ''));
+}
+
+/** The tags around `element`, innermost first. */
+const ancestors = (element) => {
+  const out = [];
+  for (let e = element.parent; e; e = e.parent) out.push(e);
+  return out;
+};
+
 /** The inspector, for the selected tag (re-found by its path after every edit). */
 async function showSelection() {
   const view = inspector();
@@ -267,14 +352,18 @@ async function showSelection() {
   const element = state.selection ? elementAtPath(doc, state.selection.path) : null;
   if (!element) {
     state.inspecting = null;
-    Object.assign(view, { heading: 'Nothing selected', location: 'Click an element in the preview.', file: '', line: 0, tag: '', rows: [], note: '' });
+    Object.assign(view, { heading: 'Nothing selected', location: 'Click an element in the preview.', file: '', line: 0, tag: '', rows: [], note: '', trail: [] });
     return;
   }
   const at = lineColumn(text, element.start);
   // Editors don't count a byte-order mark as a column.
   const { line, column } = { line: at.line, column: at.line === 1 && text.startsWith(BOM) ? at.column - 1 : at.column };
   const devtools = state.devtools ? ` · DevTools: <${state.devtools.tag}> in ${state.devtools.file}${state.devtools.line ? `:${state.devtools.line}` : ''}` : '';
-  Object.assign(view, { heading: `<${element.name}>`, location: `${state.entry}:${line}:${column}${devtools}`, file: state.entry, line, tag: element.name });
+  // The trail: the component, then each tag down to the selection, to select any of them.
+  const chain = [element, ...ancestors(element)];
+  const trail = chain.slice(0, doc.host && chain.includes(doc.host) ? chain.indexOf(doc.host) + 1 : 1).reverse()
+    .map((tag) => ({ id: pathOf(doc, tag).join('.'), path: pathOf(doc, tag), label: `<${tag.name}>`, current: tag === element }));
+  Object.assign(view, { heading: `<${element.name}>`, location: `${state.entry}:${line}:${column}${devtools}`, file: state.entry, line, tag: element.name, trail });
   highlight();
   const files = state.preview?.entry === state.entry ? state.preview.files : await closure(state.entry);
   const host = element === doc.host;
@@ -299,44 +388,30 @@ async function showSelection() {
   state.inspecting = { workspace: state.workspace, key: state.entry, path: state.selection.path, tag: element.name, props: propsOf(declaration), host };
 }
 
-/**
- * The edit for a committed control, for the tag the inspector showed when it was committed. Edits
- * wait their turn, and the selection may move meanwhile: the edit still goes to that tag, and is
- * refused if the tag at that place is no longer the one shown.
- */
-function onTag(target, change) {
-  return (current) => {
-    const element = elementAtPath(current, target.path);
-    if (!element || element.name !== target.tag) throw new EditRefused(`<${target.tag}> is no longer where it was in ${target.key}; select it again`);
-    return change(current, element);
-  };
-}
-
-/** A control was committed in the inspector: check the value, then edit. */
+/** A control was committed in the inspector: check the value, then edit (src/app/commit.js). */
 async function onPropEdit({ name, input }) {
   const target = state.inspecting;
   const prop = target?.props.find((p) => p.name === name);
   if (!prop) return;
-  const { host } = target;
   // A text field is committed when it's left. When it's left because Undo or Redo is being
   // pressed, what was typed is dropped: the history step is what was asked for.
   if (['text', 'number', 'literal'].includes(prop.control) && performance.now() - state.historyPressed < 1000) {
     status(`Dropped the unsaved ${name} field for the undo or redo.`);
     return showSelection();
   }
-  const parsed = valueFromInput(prop, input);
-  if (parsed.error) {
-    state.errors = { ...state.errors, [name]: `Expected ${parsed.error}` };
+  const commit = propCommit(target, name, input);
+  if (commit.error) {
+    state.errors = { ...state.errors, [name]: commit.error };
     return showSelection();
   }
   state.errors = {};
-  await edit(target, name, onTag(target, (current, element) => propEdit(current, element, prop, parsed.value, { host })));
+  await edit(target, commit.label, commit.make);
 }
 
 async function onPropReset(name) {
   const target = state.inspecting;
-  const prop = target?.props.find((p) => p.name === name);
-  if (prop) await edit(target, `reset ${name}`, onTag(target, (current, element) => resetEdit(current, element, prop)));
+  const commit = resetCommit(target, name);
+  if (commit) await edit(target, commit.label, commit.make);
 }
 
 const changedLines = (before, after) => {
@@ -426,8 +501,14 @@ async function openDirectory(handle) {
 /** The file to open first: one no other file imports (a page or an outer component). */
 async function firstFile(keys) {
   const imported = new Set();
-  for (const key of keys) for (const match of (await state.workspace.read(key)).matchAll(IMPORT)) if (match[1].startsWith('.')) imported.add(resolveKey(key, match[1]));
-  return keys.find((key) => !imported.has(key)) ?? keys[0];
+  const readable = [];
+  for (const key of keys) {
+    let text;
+    try { text = await state.workspace.read(key); } catch { continue; } // opening it says why
+    readable.push(key);
+    for (const match of text.matchAll(IMPORT)) if (match[1].startsWith('.')) imported.add(resolveKey(key, match[1]));
+  }
+  return readable.find((key) => !imported.has(key)) ?? readable[0] ?? keys[0];
 }
 
 function treeOf(keys) {
@@ -454,6 +535,16 @@ async function openFile(key) {
     status(`${key} is a JSX component: the Builder previews it where it's used, and leaves editing it to your editor.`);
     return;
   }
+  // Read it first: a file that can't be read (not UTF-8, or gone) leaves what is open as it is.
+  let text;
+  try {
+    text = await state.workspace.read(key);
+  } catch (error) {
+    if (state.mode === 'folder') app.current = state.entry ?? '';
+    status(`Can't open ${key}: ${unreadable(error)}`, 'danger');
+    if (error?.name === 'NotFoundError') await rescan();
+    return;
+  }
   state.entry = key;
   state.selection = null;
   state.devtools = null;
@@ -461,9 +552,46 @@ async function openFile(key) {
   if (state.mode === 'folder') app.current = key;
   status(`Opened ${key}.`);
   // Select the component itself, so its props are there to edit straight away.
-  const doc = scan(await state.workspace.read(key));
+  const doc = scan(text);
   if (doc.host) state.selection = { path: pathOf(doc, doc.host) };
   await refresh();
+}
+
+/** Why a file can't be read, in words. */
+const unreadable = (error) => error?.name === 'NotFoundError' ? 'it was deleted or renamed outside the Builder.'
+  : error instanceof TypeError && /decode|encoding/i.test(error.message) ? 'it isn\'t UTF-8 text, and the Builder doesn\'t re-encode files.'
+  : error?.message ?? String(error);
+
+/** Select the opened file's component itself (its host tag). */
+async function selectHost() {
+  if (!state.entry) return;
+  const doc = scan(await state.workspace.read(state.entry));
+  if (!doc.host) return;
+  state.selection = { path: pathOf(doc, doc.host) };
+  state.errors = {};
+  state.devtools = null;
+  await showSelection();
+}
+
+/**
+ * List the folder again (a file was deleted, renamed or added outside the Builder). If the open
+ * file is gone, nothing is open.
+ */
+async function rescan() {
+  if (state.mode !== 'folder') return;
+  state.keys = await state.workspace.keys();
+  app.files = treeOf(state.keys);
+  if (state.entry && !state.keys.includes(state.entry)) {
+    status(`${state.entry} is no longer in the folder: it was deleted or renamed outside the Builder.`, 'danger');
+    state.entry = null;
+    state.selection = null;
+    state.inspecting = null;
+    state.preview = null;
+    app.current = '';
+    app.problems = '';
+    placeholder('File gone', 'The file that was open is no longer in the folder. Pick another one.');
+    Object.assign(inspector(), { heading: 'Nothing selected', location: '', file: '', line: 0, tag: '', rows: [], note: '', trail: [], usage: '', install: '', usageFrom: '' });
+  }
 }
 
 async function saveAs() {
@@ -483,7 +611,13 @@ function wire() {
     if (!('showDirectoryPicker' in window)) { status('Opening a folder needs the File System Access API (Chrome, Edge).', 'danger'); return; }
     try { await openDirectory(await showDirectoryPicker({ mode: 'readwrite' })); } catch (error) { if (error.name !== 'AbortError') status(error.message, 'danger'); }
   });
-  app.addEventListener('fileopen', (event) => { if (typeof event.detail === 'string' && state.keys.includes(event.detail) && event.detail !== state.entry) openFile(event.detail); });
+  app.addEventListener('fileopen', (event) => {
+    if (typeof event.detail !== 'string' || !state.keys.includes(event.detail)) return;
+    // The open file picked again: its component, as when it was opened.
+    if (event.detail === state.entry) selectHost();
+    else openFile(event.detail);
+  });
+  app.addEventListener('selectpath', (event) => selectPath(event.detail));
   app.addEventListener('historypress', () => { state.historyPressed = performance.now(); });
   app.addEventListener('undo', undo);
   app.addEventListener('redo', redo);
@@ -505,7 +639,13 @@ function wire() {
   app.addEventListener('propedit', (event) => onPropEdit(event.detail));
   app.addEventListener('propreset', (event) => onPropReset(event.detail));
   addEventListener('keydown', (event) => {
-    const typing = event.composedPath().some((node) => node instanceof HTMLElement && (node.isContentEditable || /^(input|textarea|select)$/i.test(node.tagName)));
+    const path = event.composedPath();
+    const typing = isTyping(path);
+    // Escape, outside a field: select the parent of the selected tag (up to the component).
+    if (event.key === 'Escape' && !typing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      selectParent();
+      return;
+    }
     if (typing || !(event.ctrlKey || event.metaKey)) return;
     const key = event.key.toLowerCase();
     if (key === 'z' && !event.shiftKey) { event.preventDefault(); undo(); }

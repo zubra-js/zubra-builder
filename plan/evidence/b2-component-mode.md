@@ -4,8 +4,8 @@
 
 ```sh
 npm run dev                                                           # the Builder, http://localhost:5173
-ZUBRA_DIR=../zubra ZUBRA_UI_DIR=../zubra-ui KIT_DIR=../kit npm test   # 39 Node tests
-npx playwright test                                                   # 36 browser tests
+ZUBRA_DIR=../zubra ZUBRA_UI_DIR=../zubra-ui KIT_DIR=../kit npm test   # 40 Node tests
+npx playwright test                                                   # 43 browser tests
 ```
 
 ## The acceptance test
@@ -19,10 +19,13 @@ npx playwright test                                                   # 36 brows
 
 **The setup.** The test opens a workspace over all 100 Zubra UI files, as the Builder opens the library by name. For each component it checks that the preview compiles (`compilePreview`, which the UI calls) and that the component has a manifest.
 
-**The edits.** It edits each prop on the component's host tag the way the controller's `onPropEdit` does (`src/app/main.js`):
+**The edits.** It edits each prop on the component's host tag through the same functions the controller's `onPropEdit` and `onPropReset` call (`src/app/main.js`):
 - the value goes in as the inspector's control sends it: a choice's string, a switch's boolean, or a field's text;
-- `valueFromInput` reads it, and it must read back as the value meant;
-- then `Workspace.edit` makes the edit with `propEdit`.
+- `propCommit` (`src/app/commit.js`) reads it with `valueFromInput`, which must read it back as the value meant;
+- `propCommit` aims the edit at the tag by its path, and refuses the edit if the tag has moved;
+- `Workspace.edit` then makes the edit.
+
+Not run are the DOM event and the controller's one-second guard for a field left by pressing Undo, which the browser tests cover.
 
 Each edit sets a different value of the prop's kind:
 - **choice:** another choice;
@@ -64,9 +67,9 @@ No prop is read-only, because every Zubra UI default is text or a literal the Bu
 | Every Zubra UI component opens and runs | Opens all 100 from the picker. Each preview's bridge reports ready, the element is defined, its host is selected, and the page has no errors. |
 | Zubra UI by name | Editing `toggle-switch`'s label is a one-line change in the in-memory copy, the preview shows it, **Save as…** is offered, and undo restores it. |
 
-**Run counts,** after the second check (below):
-- the whole browser suite: 36 tests, 108 of 108 with `--repeat-each 3`;
-- the whole Node suite: 39 tests, with `ZUBRA_DIR` at an export of zubra `a12b622b` (`plan/evidence/b1-spikes.md` says how).
+**Run counts,** after the third check (below):
+- the whole browser suite: 43 tests, 129 of 129 with `--repeat-each 3`;
+- the whole Node suite: 40 tests, with `ZUBRA_DIR` at an export of zubra `a12b622b` (`plan/evidence/b1-spikes.md` says how).
 
 ## The MVP definition, item by item
 
@@ -74,10 +77,10 @@ No prop is read-only, because every Zubra UI default is text or a literal the Bu
 |---|---|---|
 | 1 | Opens a folder of `.zb` files (File System Access, Chromium), or a Zubra UI component by name | **Open folder…** (`showDirectoryPicker`) and the component picker. Tests: the folder test (OPFS, the same handle type) and the every-component test. JSX components (`.zb.tsx`, `.zb.jsx`) are listed and previewed where a `.zb` uses them, but never opened for editing. A component imported from a package (`zubra-ui/components/x.zb`) is previewed from the folder's own `node_modules`, or, for Zubra UI, from the Builder's copy when the folder has none (`e2e/mvp-check-2.spec.js`). |
 | 2 | The component runs in a sandboxed preview, with the real compiled output and runtime | `@zubra/compiler`'s `zubra.wasm` compiles in the page and `@zubra/runtime` 6.0.6 runs it, in an `<iframe sandbox="allow-scripts" srcdoc>` at an opaque origin. Its Content Security Policy lets it load only the Builder's `/__preview/` files and `data:`/`blob:` URLs, so nothing it loads reaches another server (navigating itself away still can: Q9). It can't change a file or ask for an undo. Tests: every-component; `e2e/security.spec.js` (6 tests). |
-| 3 | Clicking an element selects it and shows its file and line | B1b. Tests: the folder test (line 7), `e2e/spikes.spec.js`. Static markup too, with the Builder's marks, and disabled controls (selected on the press's release, since Chromium sends them no click). |
+| 3 | Clicking an element selects it and shows its file and line | B1b. Tests: the folder test (line 7), `e2e/spikes.spec.js`. Static markup too, with the Builder's marks, and disabled controls (selected on the press's release, since Chromium sends them no click). The inspector's trail, Escape, a click on the stage and the tree select the component again, or any tag between it and the selection. |
 | 4 | An inspector lists the props from the manifest (types, defaults, enum values as choices) and edits them | One control per manifest prop:<br>• a union of strings is a `select-field` of its values;<br>• `boolean` is a `toggle-switch`;<br>• `number` and `string` are `text-field`s;<br>• anything else is a literal field.<br>Each control shows the type and the default (on a child tag: "not set · default …"). Read-only props say why. |
 | 5 | Every edit is a minimal text edit, run through `zubra fmt`, then the preview reloads. Script, style, `{…}`, comments and JSX are never touched | **Minimal edit:** the edit is the value's own range, or one inserted attribute.<br>**fmt:** `formatRange` lays out the touched lines when they were fmt-clean before (open question Q1).<br>**Reload:** a new iframe after every edit.<br>**Untouched:** B1a's corpus round-trip and the acceptance test check that nothing else changes. |
-| 6 | Undo and redo | The Undo and Redo buttons, and Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, outside text fields. Each step writes the exact previous text, only if the file still holds what the Builder wrote. |
+| 6 | Undo and redo | The Undo and Redo buttons, and Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, everywhere except a field holding typing not yet written (that is the field's own undo). Each step writes the exact previous text, only if the file still holds what the Builder wrote. |
 | 7 | The Builder's own UI is built with Zubra UI | The Builder is a Zubra app. Its page is two Zubra components, compiled by `@zubra/unplugin`:<br>• `src/app/views/builder-app.zb`: the bar, the files, the problems, the preview pane and the status line;<br>• `src/app/views/builder-inspector.zb`: one control per prop.<br>They are made of Zubra UI components from `zubra-ui@8ee30e2`: `select-field`, `action-button`, `tool-bar`, `toggle-switch`, `tree-view`, `text-field`, `alert-banner` and `empty-state`. The theme is Zubra UI's (`themes/default.css`).<br>Both take data in through props and send actions out through events. `builder-inspector` is a leaf; `builder-app` contains it. The controller (`src/app/main.js`) holds the workspace, the preview and the selection, as Zubra's component guide puts app state outside components. |
 
 ## Checking the MVP by using it
@@ -145,9 +148,38 @@ It also showed that the preview can still navigate itself to another server. Tha
 | low | Edits to a Zubra UI component opened by name were lost on reload, with no warning | The status says "in the in-memory copy (Save as… keeps it)", and leaving with an edit not undone asks first |
 
 The docs check found 13 claims that were wrong or stale, and two places where the roadmap and the code disagreed. All are corrected in ADR 0001, the B0, B1 and B2 evidence, `plan/upstream-requests.md` and the roadmap's edit model:
-- **The acceptance test.** It now goes through the inspector's input path (`valueFromInput`), and still edits 451 of 451 props.
+- **The acceptance test.** It now goes through the inspector's input path (`valueFromInput`), and still edits 451 of 451 props. The third check made it run the controller's own `propCommit` rather than a copy of its steps.
 - **B1's refusal counts,** re-run at zubra `a12b622b`: 25 `lang="ts"` edits, and one ZB4015.
 - **The list of the 79 files that aren't fmt-clean,** now actually in the B0 evidence.
+
+## The third check
+
+A workflow ran three more finders against the pushed commit (`9fa3c40`):
+- **use:** driving the Builder in Chromium, the newest features first;
+- **code:** a review of the scanner, the edits and the history;
+- **spec:** the brief's rules, and every claim that commit added.
+
+Each finding then went to a separate verifier, who had to reproduce it from scratch, and judge whether it was in scope. Of 14 findings, 13 were reproduced and in scope, and all 13 are fixed.
+
+The new tests are `e2e/mvp-check-3.spec.js` (7 browser tests) and three Node tests in `test/usage.test.js`. With `src/` stashed, all 7 browser tests fail.
+
+| Severity | Finding | Fix |
+|---|---|---|
+| medium | **No way back to the component.** After a click inside a component's template, its own props couldn't be selected again. In `text-field` every click lands inside; re-picking, Escape, the tree and the stage did nothing. | Four ways back, each tested:<br>• a **trail** above the inspector's heading: the component, then each tag down to the selection;<br>• a click on the stage around the component;<br>• **Escape**: the parent tag;<br>• the open file picked again in the tree. |
+| medium | **Ctrl+Z right after an inspector edit didn't undo it.** It did nothing after a choice, and after a text committed with Enter it reverted only the field. | Ctrl+Z is the Builder's unless a field holds typing not yet written. A select menu never does. |
+| medium | **Some choice props weren't offered as choices.** A union written with single quotes, across lines, in parentheses, or with `\|` in a value became a text field, and Show variants found none. | `unionOfStrings` reads the type the way it is written |
+| medium | **A deleted or renamed file froze the preview.** If it was an imported file, the preview stopped updating with no message, and the page logged an error. | `Workspace.sync` reports a file that is gone, and the folder is listed again. A missing import is a problem; a gone open file says so. |
+| medium | **One non-UTF-8 `.zb` stopped the folder opening.** Opening that file from the tree left the previous preview up under its name. | The first file opened is a readable one. Opening an unreadable file says why and changes nothing. |
+| medium | **The preview's policy allowed the whole dev-server origin**, not only `/__preview/` as the ADR and this file said | Every source is the path `<origin>/__preview/` (`test/usage.test.js` checks each directive) |
+| low | **The acceptance test copied `onPropEdit`'s steps** instead of running them | The edit logic is in `src/app/commit.js`, which both the controller and the test call |
+| low | **Overlay variants couldn't be opened.** `side-sheet`'s variants stayed closed, because the one opener opened only the main instance. | Each variant has its own opener |
+| low | **The selection box went on the main instance** after a click in a variant | The box goes on the instance pressed |
+| low | **A text selection in the Builder could pick.** A drag released over the preview picked an element. | Only a press that began in the preview picks |
+| low | **A quote in a folder name broke the "Use it" snippet** | The path is escaped; the test compiles the snippet |
+| low | **The ADR called `format::scan` `pub(crate)`.** It is private to the module (zubra `a12b622b`, `src/format.rs:365`). | Corrected |
+| low | **The cited results could be deleted.** A Playwright run deleted `test-results/corpus.json`, which the B1 evidence cites. | Playwright writes to `test-results/e2e/` |
+
+The one finding not taken: a keyboard-only user can't select an element that takes no focus, such as `<h1>` or `<status-badge>`. The verifier judged this a feature the MVP doesn't ask for: the brief says *clicking* selects. The trail and Escape now cover parents, and it is listed under the limits.
 
 ## The roadmap's component mode: every variant, and how to use it
 
@@ -179,5 +211,6 @@ None of these blocks an item above. Each is listed so nobody finds it by surpris
 - **`npm run dev` only.** The preview's runtime is served by the dev server's middleware; `vite build` output doesn't include it.
 - **Packages are read at `node_modules/<specifier>`.** A package whose `exports` map a component somewhere else isn't followed. Zubra UI has no `exports`.
 - **A preview can navigate itself away** and so send one request to any server (Q9). The policy stops everything it loads, but not that. The B6 wrapper can refuse it.
+- **Selecting by keyboard reaches only what takes the focus.** Enter or Space on a focused control in the preview selects it, and the trail and Escape reach its parents. An element that takes no focus (an `<h1>`) needs a click.
 - **No focus without a press in the preview.** A component that moves the focus as it opens (a dialog with `open` set) can't do so until the preview has been used. Chromium's sandbox blocks it ("focus-without-user-activation"). Allowing it would let project code take the keyboard focus from the inspector while the user types, so it stays blocked.
 - **Chromium only for folders.** Opening a folder needs the File System Access API (Chrome, Edge, WebView2). Opening a Zubra UI component by name works in any engine B1d tested.

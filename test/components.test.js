@@ -1,7 +1,8 @@
 // B2's acceptance: every Zubra UI component opens in the Builder, and a scripted test edits each of
 // its props through the code path the UI uses, then passes the round-trip and compile checks. That
-// path is the controller's onPropEdit (src/app/main.js): the control's input, as the inspector sends
-// it, read by valueFromInput, then Workspace.edit with propEdit.
+// path is the controller's: the control's input, as the inspector sends it, goes through
+// propCommit / resetCommit (src/app/commit.js, which main.js's onPropEdit and onPropReset call),
+// then Workspace.edit. Only the DOM around it (the event, the 1-second Undo-press guard) isn't run.
 //
 // For each component, in a workspace over all of Zubra UI's files (as the Builder opens it):
 // - it opens: its preview compiles (compilePreview, the same as the UI), and it has a manifest;
@@ -17,8 +18,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { bindingOf, literalText, propEdit, propsOf, resetEdit, valueFromInput } from '../src/core/props.js';
-import { assertLossless, scan } from '../src/core/scanner.js';
+import { propCommit, resetCommit } from '../src/app/commit.js';
+import { bindingOf, literalText, propsOf } from '../src/core/props.js';
+import { assertLossless, pathOf, scan } from '../src/core/scanner.js';
 import { memoryStore } from '../src/core/stores.js';
 import { parseLiteral, sameValue } from '../src/core/values.js';
 import { Workspace } from '../src/core/workspace.js';
@@ -58,17 +60,19 @@ function another(prop, current) {
 }
 
 /**
- * A value sent the way the inspector's control sends it (src/app/inspector.js and
- * builder-inspector.zb: a choice's string, a switch's boolean, a field's text), and read back by
- * valueFromInput, as onPropEdit does. `{ value }`, or `{ error }` if the Builder would refuse it.
+ * The edit the controller makes when the inspector commits `value` for `prop` on `target`: the
+ * value goes in as the control sends it (src/app/inspector.js and builder-inspector.zb: a choice's
+ * string, a switch's boolean, a field's text), through the controller's own propCommit
+ * (src/app/commit.js), which reads it with valueFromInput and aims it at the tag by its path.
+ * `{ value, label, make }`, or `{ error }` if the Builder would refuse it.
  */
-function fromInput(prop, value) {
+function commitFor(target, prop, value) {
   const input = prop.control === 'boolean' || prop.control === 'choice' ? value
     : prop.control === 'literal' ? literalText(value)
     : String(value);
-  const read = valueFromInput(prop, input);
-  if (!read.error && !sameValue(read.value, value)) return { error: `sent ${JSON.stringify(input)}, read back ${JSON.stringify(read.value)}` };
-  return read;
+  const commit = propCommit(target, prop.name, input);
+  if (!commit.error && !sameValue(commit.value, value)) return { error: `sent ${JSON.stringify(input)}, read back ${JSON.stringify(commit.value)}` };
+  return commit;
 }
 
 const defaults = (declaration) => Object.fromEntries(propsOf(declaration).map((prop) => [prop.name, prop.default]));
@@ -108,14 +112,16 @@ test(`B2: every Zubra UI component opens, and each of its props is edited (${com
         entry.readOnly.push(`${prop.name}: ${binding.reason}`);
         continue;
       }
-      const read = fromInput(prop, another(prop, binding.current.value));
-      if (read.error) { fail(`${prop.name}: the inspector's input was refused: ${read.error}`); continue; }
-      const value = read.value;
+      // What the inspector shows for the host, as the controller records it (main.js showSelection).
+      const target = { key, path: pathOf(doc, doc.host), tag: doc.host.name, props: propsOf(declaration), host: true };
+      const commit = commitFor(target, prop, another(prop, binding.current.value));
+      if (commit.error) { fail(`${prop.name}: the inspector's input was refused: ${commit.error}`); continue; }
+      const value = commit.value;
       const before = await workspace.read(key);
       const wasClean = compiler.formatRange(key, before, doc.host.tag.start, doc.host.tag.end) === null;
       let result;
       try {
-        result = await workspace.edit(key, (current) => propEdit(current, current.host, prop, value, { host: true }), prop.name);
+        result = await workspace.edit(key, commit.make, commit.label);
       } catch (error) {
         fail(`${prop.name} = ${JSON.stringify(value)}: ${error.message}`);
         continue;
@@ -180,12 +186,13 @@ test('B2: props written on child component tags are set, reset and undone', asyn
         const element = current.elements[id];
         const binding = bindingOf(current, element, prop, { host: false });
         if (!binding.editable) { tally.readOnly++; continue; }
-        const read = fromInput(prop, another(prop, binding.current.kind === 'absent' ? undefined : binding.current.value));
-        if (read.error) { failures.push(`${key} <${element.name}> ${prop.name}: the inspector's input was refused: ${read.error}`); continue; }
-        const value = read.value;
+        const target = { key, path: pathOf(current, element), tag: element.name, props: tags.get(element.name.toLowerCase()), host: false };
+        const commit = commitFor(target, prop, another(prop, binding.current.kind === 'absent' ? undefined : binding.current.value));
+        if (commit.error) { failures.push(`${key} <${element.name}> ${prop.name}: the inspector's input was refused: ${commit.error}`); continue; }
+        const value = commit.value;
         const before = await workspace.read(key);
         try {
-          await workspace.edit(key, (d) => propEdit(d, d.elements[id], prop, value, { host: false }), prop.name);
+          await workspace.edit(key, commit.make, commit.label);
         } catch (error) {
           failures.push(`${key} <${element.name}> ${prop.name}: ${error.message}`);
           continue;
@@ -199,7 +206,8 @@ test('B2: props written on child component tags are set, reset and undone', asyn
         // Reset removes the attribute when it was added; then undo both.
         const added = binding.current.kind === 'absent';
         if (added) {
-          const reset = await workspace.edit(key, (d) => resetEdit(d, d.elements[id], prop), `reset ${prop.name}`);
+          const resetting = resetCommit(target, prop.name);
+          const reset = await workspace.edit(key, resetting.make, resetting.label);
           if (reset.after !== before) failures.push(`${key} <${element.name}> ${prop.name}: reset didn't restore the file`);
           tally.resets++;
           await workspace.undo();

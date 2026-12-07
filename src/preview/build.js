@@ -158,23 +158,24 @@ const escapeAttr = (text) => String(text).replace(/&/g, '&amp;').replace(/"/g, '
  * @param {string} options.channel a token the bridge puts on every message
  */
 export function previewDocument({ modules, locals = {}, instance, assets, channel }) {
-  const { origin } = assets;
+  // Nothing from the network beyond the Builder's own /__preview/ files (a path source: the rest
+  // of the dev server, the Builder's source among it, isn't allowed), and nothing elsewhere: an
+  // image URL could carry what the project's code read out to any server.
+  const own = `${assets.origin}/__preview/`;
   const csp = [
     "default-src 'none'",
-    `script-src 'unsafe-inline' data: ${origin}`,
-    `style-src 'unsafe-inline' ${origin}`,
-    // Nothing from the network beyond the Builder's own /__preview/ files: an image URL could
-    // carry what the project's code read out to any server.
-    `img-src ${origin} data: blob:`,
-    `font-src ${origin} data:`,
-    `media-src ${origin} data: blob:`,
+    `script-src 'unsafe-inline' data: ${own}`,
+    `style-src 'unsafe-inline' ${own}`,
+    `img-src ${own} data: blob:`,
+    `font-src ${own} data:`,
+    `media-src ${own} data: blob:`,
     "connect-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
   ].join('; ');
   const imports = { ...assets.runtime, ...assets.imports, ...Object.fromEntries(Object.entries(locals).map(([specifier, code]) => [specifier, dataUrl(code)])) };
   const attrs = Object.entries(instance.attrs ?? {}).map(([name, value]) => ` ${name}="${escapeAttr(value)}"`).join('');
-  const opener = instance.opener ? `<button type="button" data-zb-open>${escapeAttr(instance.opener.label ?? 'Open')}</button>` : '';
+  const opener = instance.opener ? `<button type="button" data-zb-open="">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : '';
   const trigger = instance.trigger ? `<button type="button" data-zb-trigger>${escapeAttr(instance.trigger.label ?? 'Show')}</button>` : '';
   // Every variant: one more instance per value of each prop with a fixed set of values, each
   // marked as the component itself (a click on any of them selects it).
@@ -183,7 +184,7 @@ export function previewDocument({ modules, locals = {}, instance, assets, channe
   let index = 0;
   const gallery = !instance.variants ? ''
     : !instance.variants.length ? `<p class="variants-none" data-zb-variants>&lt;${instance.tag}&gt; has no variants: none of its props has a fixed set of values.</p>`
-    : `<div class="variants" data-zb-variants>${instance.variants.map(({ name, values }) => `<section><h2>${escapeAttr(name)}</h2><div class="variant-row">${values.map((value) => `<figure>${element(` data-zb-variant="${index++}"`)}<figcaption>${escapeAttr(value === '' ? '(empty)' : value)}</figcaption></figure>`).join('')}</div></section>`).join('')}</div>`;
+    : `<div class="variants" data-zb-variants>${instance.variants.map(({ name, values }) => `<section><h2>${escapeAttr(name)}</h2><div class="variant-row">${values.map((value) => `<figure>${instance.opener ? `<button type="button" data-zb-open="${index}">${escapeAttr(instance.opener.label ?? 'Open')}</button>` : ''}${element(` data-zb-variant="${index++}"`)}<figcaption>${escapeAttr(value === '' ? '(empty)' : value)}</figcaption></figure>`).join('')}</div></section>`).join('')}</div>`;
   const setup = {
     tag: instance.tag,
     props: instance.props ?? {},

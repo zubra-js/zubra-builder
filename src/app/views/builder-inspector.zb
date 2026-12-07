@@ -4,6 +4,7 @@
   Below them, how to use the opened component: a snippet and, for Zubra UI, the command that adds it.
   @fires propedit - A prop's control was committed; `detail` is `{ name, input }`, the control's raw value.
   @fires propreset - A prop's Reset was pressed; `detail` is the prop's name.
+  @fires selectpath - A tag in the trail was pressed; `detail` is its path in the file (indexes from the root).
 -->
 <script>
   import { emit } from '@zubra/runtime'
@@ -28,9 +29,15 @@
   .usage pre { margin: 0; padding: 0.6rem 0.75rem; overflow-x: auto; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); background: var(--muted); font: 0.8rem/1.45 ui-monospace, monospace; white-space: pre; }
   .usage copy-button { justify-self: start; }
   .install { display: grid; gap: 0.5rem; }
+  .trail { display: flex; flex-wrap: wrap; gap: 0.15rem; margin: 0 0 0.35rem; font-family: ui-monospace, monospace; }
   .install pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
-<builder-inspector heading="Nothing selected" location="Click an element in the preview." file="" line={0} tag="" rows={[]} note="" usage="" install="" usage-from="">
+<builder-inspector heading="Nothing selected" location="Click an element in the preview." file="" line={0} tag="" rows={[]} note="" trail={[]} usage="" install="" usage-from="">
+  <nav zb-if={trail.length > 1} id="trail" class="trail" aria-label="The selected tag and the tags around it">
+    <zb-each items={trail} as="step" key={step.id}>
+      <action-button variant="ghost" size="sm" data-trail={step.label} disabled={step.current} onclick={() => emit('selectpath', step.path)}>{step.label}</action-button>
+    </zb-each>
+  </nav>
   <h2 id="selected">{heading}</h2>
   <p id="where" class="where" data-file={file || null} data-line={line ? String(line) : null}>{location}</p>
   <div id="props" class="props" data-for={tag || null}>

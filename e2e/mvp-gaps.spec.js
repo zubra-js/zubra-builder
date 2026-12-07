@@ -56,6 +56,8 @@ test('Ctrl+Z works after a click in the preview', async ({ page }) => {
   await page.locator('#props [data-prop=variant] select').selectOption('danger');
   await expect.poll(async () => (await builderState(page)).canUndo).toBe(true);
   await (await previewReady(page)).locator('status-badge span').click();
+  // The selection arriving is when the Builder takes the focus back (a person is never faster).
+  await expect(page.locator('#selected')).not.toHaveText('<status-badge>');
   await page.keyboard.press('Control+z');
   await expect.poll(async () => (await builderState(page)).text).toBe(before);
 });

@@ -13,9 +13,9 @@ npm run dev        # http://localhost:5173
 
 Pick a Zubra UI component, or **Open folder…** to open a folder of `.zb` files (Chrome or Edge: the File System Access API).
 
-- **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props.
+- **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props. The trail above it, or Escape, goes back up to the component; a click on the stage around the component selects it too.
 - **Edit:** change a prop in the inspector. Each change is written back to the file as a minimal edit.
-- **Undo and redo:** the buttons, or Ctrl+Z and Ctrl+Shift+Z.
+- **Undo and redo:** the buttons, or Ctrl+Z and Ctrl+Shift+Z (in a field with typing not yet written, Ctrl+Z is the field's own).
 - **Variants:** **Show variants** adds an instance of the component for each value of each prop with a fixed set of values.
 - **Use it:** the inspector ends with a snippet that imports and uses the component and, for a Zubra UI component, the `npx shadcn add` command that adds it to a project.
 

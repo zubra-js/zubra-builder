@@ -34,6 +34,8 @@ export function bridge({ channel, setup }) {
       for (const marked of deepAll('[data-zb-selected]')) marked.removeAttribute('data-zb-selected');
       const at = typeof event.data.at === 'string' && /^\d+:\d+$/.test(event.data.at) ? event.data.at : null;
       selected = at ? deepAll(`[data-zb-at="${at}"]`) : [];
+      // The same tag shows once per instance (variants): box the one that was pressed.
+      selected.sort((a, b) => Number(pressed.includes(b)) - Number(pressed.includes(a)));
       for (const element of selected) element.setAttribute('data-zb-selected', '');
       place();
     }
@@ -98,17 +100,25 @@ export function bridge({ channel, setup }) {
   // The pointer left the preview: nothing is under it.
   document.addEventListener('pointerout', (event) => { if (!event.relatedTarget) hover(null); }, true);
 
+  let pressed = []; // the elements under the last press that selected, innermost first
   const select = (event) => {
     const path = event.composedPath().filter((node) => node instanceof Element);
     if (!path.length) return;
+    pressed = path;
     const chain = path.map((node) => node.getAttribute('data-zb-at')).filter((at) => at && /^\d+:\d+$/.test(at)).slice(0, 64);
     send({ zb: 'select', chain, devtools: inspect(path[0]), tag: path[0].localName });
   };
   // A press selects when it is released: a disabled button gets no `click`, but does get
   // `pointerup`. The click that follows is the component's no more: while picking, it is kept
   // from the page (a link isn't followed, a button isn't pressed).
+  // Only a press that began here: a drag that starts in the Builder (selecting text) and ends over
+  // the preview is no pick.
+  const down = new Set();
+  document.addEventListener('pointerdown', (event) => { if (event.isPrimary && event.button === 0) down.add(event.pointerId); }, true);
+  document.addEventListener('pointercancel', (event) => down.delete(event.pointerId), true);
   document.addEventListener('pointerup', (event) => {
-    if (picking && event.isPrimary && event.button === 0) select(event);
+    const began = down.delete(event.pointerId);
+    if (picking && began && event.isPrimary && event.button === 0) select(event);
   }, true);
   document.addEventListener('click', (event) => {
     if (!picking) return;
@@ -133,7 +143,12 @@ export function bridge({ channel, setup }) {
       }
       // While picking, the click handler above takes the click first, so these run only when
       // the preview is being used.
-      document.querySelector('[data-zb-open]')?.addEventListener('click', () => { element.open = true; });
+      // Each instance's own opener (a variant of an overlay is closed like the main one).
+      for (const opener of document.querySelectorAll('[data-zb-open]')) {
+        const index = opener.getAttribute('data-zb-open');
+        const target = index === '' ? element : document.querySelector(`[data-zb-variant="${Number(index)}"]`);
+        if (target) opener.addEventListener('click', () => { target.open = true; });
+      }
       if (setup.trigger) document.querySelector('[data-zb-trigger]')?.addEventListener('click', () => document.dispatchEvent(new CustomEvent(setup.trigger.event, { detail: setup.trigger.detail })));
     }
     for (let tries = 0; tries < 100 && devtools && !devtools.ready; tries++) await new Promise((resolve) => setTimeout(resolve, 20));

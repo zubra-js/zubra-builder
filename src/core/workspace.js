@@ -112,12 +112,23 @@ export class Workspace extends EventTarget {
 
   /**
    * Re-read a held file. If another editor changed it, take its new text and drop its history
-   * (those steps no longer apply). Returns whether it had changed.
+   * (those steps no longer apply). Returns whether it had changed: `true`, `false`, or `'gone'`
+   * if it was deleted or renamed (it is forgotten, with its history).
    */
   sync(key) {
     return this.serial(async () => {
       if (!this.files.has(key)) return false;
-      const now = await this.store.read(key);
+      let now;
+      try {
+        now = await this.store.read(key);
+      } catch (error) {
+        if (error?.name !== 'NotFoundError') throw error;
+        this.files.delete(key);
+        this.done = this.done.filter((step) => step.key !== key);
+        this.undone = this.undone.filter((step) => step.key !== key);
+        this.#changed(key, 'gone');
+        return 'gone';
+      }
       if (now === this.files.get(key)) return false;
       this.files.set(key, now);
       this.done = this.done.filter((step) => step.key !== key);

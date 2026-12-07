@@ -24,6 +24,12 @@
   import 'zubra-ui/components/tool-bar.zb'
   import 'zubra-ui/components/tree-view.zb'
   import './builder-inspector.zb'
+
+  // A click on the tree item of the file already open (the tree sends no change for it).
+  function pickedAgain(event) {
+    const item = event.composedPath().find((node) => node.getAttribute?.('role') === 'treeitem')
+    if (item && current && item.dataset.id === current) emit('fileopen', current)
+  }
 </script>
 <style>
   :host { display: grid; grid-template-rows: auto 1fr; block-size: 100%; }
@@ -58,7 +64,8 @@
   </header>
   <main class="panes">
     <nav zb-if={files.length > 0} id="files-pane" class="files" aria-label="Files">
-      <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)}></tree-view>
+      <!-- The tree sends no change for the file already open: a click on it is reported too (the Builder then selects its component). -->
+      <tree-view id="files" label="Files" items={files} expanded={expanded} value={current} onvaluechange={(event) => emit('fileopen', event.detail)} onclick={pickedAgain}></tree-view>
     </nav>
     <section class="preview" aria-label="Preview">
       <alert-banner zb-if={problems} id="problems" class="problems" variant="danger" heading="The compiler refused the file">{problems}</alert-banner>

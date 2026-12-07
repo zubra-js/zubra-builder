@@ -48,7 +48,7 @@ The Builder runs no model and calls no model service. A user who wants an assist
 
 **Why a scanner here, for now:**
 - The compiler's AST can't be used. Nodes carry a start `{line, column}` and no end. Comments are dropped. Directives and attribute sugar are lowered, so the tree no longer mirrors the text.
-- The crate already has a byte-exact scanner: `fmt` uses `format::scan`, and `refactor` uses `format::pieces`, which is built on it. Both are `pub(crate)` and not reachable from the request API.
+- The crate already has a byte-exact scanner. `fmt` uses `format::scan`, which is private to the `format` module (`src/format.rs:365`, zubra `a12b622b`). `refactor` uses `format::pieces`, which is built on it and is `pub(crate)` (`src/format.rs:295`). Neither is reachable from the request API.
 
 **Why core later:** "prefer core if two other tools gain" is already met, because `fmt` and `refactor` both stand on `scan`. The core change is to expose it, not to build a new tree. That request is in `plan/upstream-requests.md`. When it lands, the Builder's scanner becomes a fallback and the corpus test checks that the two agree.
 
