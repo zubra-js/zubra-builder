@@ -37,6 +37,7 @@ Three views, at the top:
   - **Explain** says what each part of the file does in JavaScript terms.
   - **New…** makes a component, page, frame or form from a few answers. A page goes in the app's components folder, its link goes in the app's menu, and it can use the folder's building blocks (imported and placed), all as one undo step. A form posts what was typed to a `'use server'` function, checked again on the server, and shows its answer. A form can keep what is sent as records (`records/<name>.js`, a JSON file in `data/`), and a page can list them ([ADR 0007](plan/decisions/0007-records.md)). When the Builder runs the app, it uses a copy of `data/`.
   - Ctrl+S saves, as one undo step.
+  - The app's other files are there too: `server.js`, `package.json`, `records/*.js`, the README, its own JavaScript, CSS and JSON. Each says what it is for, and a JSON mistake shows at its line. Secrets (`.env`) are never listed. ([ADR 0008](plan/decisions/0008-other-files.md))
 
 - **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props. The trail above it, or Escape, goes back up to the component; a click on the stage around the component selects it too.
 - **Edit:** change a prop in the inspector. Each change is written back to the file as a minimal edit.

@@ -18,6 +18,7 @@ const LANGUAGES = {
   typescript: () => javascript({ typescript: true }),
   css: () => css(),
   json: () => json(),
+  text: () => [],
 };
 
 /** `{…}` in a template: marked as code, so the HTML around it reads as markup. */
@@ -60,35 +61,37 @@ const theme = EditorView.theme({
 
 /**
  * An editor in `host` (an element). `onChange(text)` after each change; `onSave()` on Ctrl+S or
- * Cmd+S. Returns `{ get(), set(text), goTo(line), problems(list), focus(), destroy() }`;
+ * Cmd+S. Returns `{ get(), set(text, language), goTo(line), problems(list), focus(), destroy() }`;
+ * `language` is zubra (the default), javascript, typescript, json, css, html or text;
  * `problems` takes `[{ line, column, message, warning }]` (1-based lines).
  */
 export function createEditor(host, { onChange = () => {}, onSave = () => {} } = {}) {
-  let silent = false;
-  const view = new EditorView({
-    parent: host,
-    state: EditorState.create({
-      doc: '',
-      extensions: [
-        keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { onSave(); return true; } }]),
-        basicSetup,
-        LANGUAGES.zubra(),
-        braces,
-        flashField,
-        lintGutter(),
-        theme,
-        EditorView.updateListener.of((update) => { if (update.docChanged && !silent) onChange(update.state.doc.toString()); }),
-      ],
-    }),
+  // The file's language (`{…}` marked in .zb only).
+  let current = 'zubra';
+  const modeFor = (language) => (language === 'zubra' ? [LANGUAGES.zubra(), braces] : (LANGUAGES[language] ?? LANGUAGES.text)());
+  const stateFor = (text, language) => EditorState.create({
+    doc: text,
+    extensions: [
+      keymap.of([{ key: 'Mod-s', preventDefault: true, run: () => { onSave(); return true; } }]),
+      basicSetup,
+      modeFor(language),
+      flashField,
+      lintGutter(),
+      theme,
+      EditorView.updateListener.of((update) => { if (update.docChanged) onChange(update.state.doc.toString()); }),
+    ],
   });
+  const view = new EditorView({ parent: host, state: stateFor('', current) });
   return {
     get: () => view.state.doc.toString(),
-    /** Replace the whole text (a file opened, or reloaded): not reported as a change. */
-    set(text) {
-      if (text === view.state.doc.toString()) return;
-      silent = true;
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
-      silent = false;
+    /**
+     * Show a file's text (opened, or changed by an undo): not reported as a change, and with an
+     * editing history of its own, so Ctrl+Z in the editor never brings back another file's text.
+     */
+    set(text, language = 'zubra') {
+      if (text === view.state.doc.toString() && language === current) return;
+      current = language;
+      view.setState(stateFor(text, language));
     },
     goTo(line) {
       const at = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines))).from;

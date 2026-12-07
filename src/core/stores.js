@@ -13,6 +13,8 @@
 // created, with its folders); `text` null removes the file (only if it is still `expected`).
 
 /** Component files: `.zb`, and JSX components (`.zb.tsx`, `.zb.jsx`), which the Builder previews but never edits. */
+import { skippedFolder } from './files.js';
+
 export const COMPONENT_FILE = /\.zb(?:\.[jt]sx)?$/;
 
 export class Conflict extends Error {
@@ -31,6 +33,7 @@ export function memoryStore(files, { name = 'memory', writable = true } = {}) {
     name,
     writable,
     async keys() { return [...held.keys()].filter((key) => COMPONENT_FILE.test(key)).sort(); },
+    async files() { return [...held.keys()].sort(); },
     async read(key) {
       // As the folder store fails (the File System Access API's NotFoundError): callers tell a file
       // gone by the error's name, whichever store they read.
@@ -91,6 +94,22 @@ export function directoryStore(root) {
           if (handle.kind === 'directory') {
             if (!name.startsWith('.') && !SKIP.has(name)) await walk(handle, `${prefix}${name}/`);
           } else if (COMPONENT_FILE.test(name)) {
+            handles.set(`${prefix}${name}`, handle);
+            keys.push(`${prefix}${name}`);
+          }
+        }
+      };
+      await walk(root, '/');
+      return keys.sort();
+    },
+    /** Every file's key, not only components' (not in node_modules, dist or a dot-folder). */
+    async files() {
+      const keys = [];
+      const walk = async (dir, prefix) => {
+        for await (const [name, handle] of dir.entries()) {
+          if (handle.kind === 'directory') {
+            if (!skippedFolder(name)) await walk(handle, `${prefix}${name}/`);
+          } else {
             handles.set(`${prefix}${name}`, handle);
             keys.push(`${prefix}${name}`);
           }

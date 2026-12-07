@@ -12,6 +12,7 @@ import { addedErrors, compileErrors, EditRefused, findAttribute } from '../core/
 import { relativeSpecifier, zbImports } from '../core/imports.js';
 import { addressProblem, appPlan, linkInFrame, suggestedAddress } from '../core/starter.js';
 import { fieldsOfModule, recordsKey, recordsModule, recordsNameProblem } from '../core/records.js';
+import { aboutFile, languageOf, listedFile, problemsOf } from '../core/files.js';
 import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
@@ -45,6 +46,8 @@ const state = {
   variants: false, // the preview also shows every variant of the component
   inFrame: true, // a page is previewed inside the frames the router draws it in (ADR 0005, decision 7)
   askedFrames: [], // the frames the preview was last asked to draw around the open page
+  otherFiles: [], // the app's other files, for the Code view (src/core/files.js)
+  codeEntry: null, // one of them, open in the Code view (else the Code view shows `entry`)
   previewer: null, // the preview session (src/preview/session.js)
   built: null, // { entry, files }: the text the preview was last built from
   manifests: new Map(), // [key, text] → declaration
@@ -424,6 +427,7 @@ async function history(direction) {
       status(`${direction === 'undo' ? 'Undid' : 'Redid'} ${step.label}${files}.`);
       // Files made or taken away: list the folder again, and read the Map again when it is next shown.
       if (step.keys?.length > 1 || step.before === null || step.after === null) await rescan({ undone: true });
+      else await listOtherFiles();
       state.mapStale = true;
     }
   } catch (error) {
@@ -480,6 +484,8 @@ async function openLibrary(name) {
     state.sources = state.librarySources;
     state.keys = await state.workspace.keys();
     state.mode = 'library';
+    state.otherFiles = [];
+    state.codeEntry = null;
     app.files = [];
   }
   app.heading = `Zubra UI · ${name}`;
@@ -501,12 +507,14 @@ async function openDirectory(handle) {
   const store = directoryStore(handle);
   state.workspace = new Workspace({ compiler: state.compiler, store, verify: verifyEdit });
   state.keys = await state.workspace.keys();
+  state.codeEntry = null;
   // The folder's files as the person sees them; packages from its own node_modules.
   state.sources = createSources({
     workspace: state.workspace, store, keys: state.keys, folder: true, library: { sources: librarySources, commit: libraryCommit },
     onAdded: () => { state.keys = state.sources.keys(); app.files = treeOf(state.keys); },
   });
   state.mode = 'folder';
+  await listOtherFiles();
   app.heading = handle.name;
   app.folder = true;
   app.opened = true;
@@ -586,6 +594,7 @@ async function openFile(key) {
     return;
   }
   state.entry = key;
+  state.codeEntry = null;
   state.selection = null;
   state.devtools = null;
   state.errors = {};
@@ -623,7 +632,8 @@ async function rescan({ undone = false } = {}) {
   state.keys = await state.workspace.keys();
   state.sources.relist(state.keys);
   app.files = treeOf(state.keys);
-  for (const key of state.sources.drafts()) if (!state.keys.includes(key)) state.sources.draft(key, null);
+  await listOtherFiles();
+  for (const key of state.sources.drafts()) if (!state.keys.includes(key) && !state.otherFiles.includes(key)) state.sources.draft(key, null);
   state.mapStale = true;
   if (state.entry && !state.keys.includes(state.entry)) {
     // Taken away by an undo (the status line says so already), or by another editor.
@@ -734,8 +744,10 @@ async function showCode() {
   if (!view) return;
   editor ??= createEditor(view.querySelector('#code-host'), { onChange: codeChanged, onSave: () => saveCode() });
   viewer ??= createViewer(view.querySelector('#output-host'));
+  // The Code view lists the app's other files too (server.js, package.json, records…).
+  const tree = codeTree();
   Object.assign(view, {
-    files: app.files, expanded: app.expanded, current: state.entry ?? '',
+    files: tree.files, expanded: tree.expanded, current: codeKey() ?? '',
     canCreate: state.mode === 'folder' || state.mode === 'library',
     folder: newFileFolder(),
     pagesFolder: pagesFolder(),
@@ -744,20 +756,89 @@ async function showCode() {
     blocks: await buildingBlocks(),
     records: (await recordsInFolder()).map((r) => ({ value: r.key, label: `${r.name} (${r.fields.join(', ')})` })),
   });
+  if (state.codeEntry) {
+    editor.set(await state.sources.text(state.codeEntry), languageOf(state.codeEntry));
+    await renderOther();
+    return;
+  }
   if (!state.entry) {
     Object.assign(view, { file: '', dirty: false, notes: [], tabs: [], problems: [], about: 'Open a file to edit its code.' });
     return;
   }
-  editor.set(await state.sources.text(state.entry));
+  editor.set(await state.sources.text(state.entry), 'zubra');
   await renderCode();
+}
+
+/**
+ * The Code view's list: the components and the other files. Made again only when the files
+ * change: the same arrays otherwise, so a folder the person closed stays closed.
+ */
+let codeTreeFor = null;
+function codeTree() {
+  if (state.mode !== 'folder') return { files: app.files, expanded: app.expanded };
+  const all = [...state.keys, ...state.otherFiles];
+  const id = all.join('\n');
+  if (codeTreeFor?.id !== id) codeTreeFor = { id, files: treeOf(all), expanded: foldersOf(all) };
+  return codeTreeFor;
+}
+
+/** The file open in the Code view: one of the app's other files, else the open component. */
+const codeKey = () => state.codeEntry ?? state.entry;
+
+/** List the app's other files (src/core/files.js): for the Code view. */
+async function listOtherFiles() {
+  state.otherFiles = state.mode === 'folder' && state.workspace?.store.files ? (await state.workspace.store.files()).filter(listedFile) : [];
+  if (state.codeEntry && !state.otherFiles.includes(state.codeEntry)) state.codeEntry = null;
+}
+
+/** One of the app's other files: what it is for, and what is wrong with it (JSON). */
+async function renderOther() {
+  const view = codeView();
+  const key = state.codeEntry;
+  if (!view || !key) return;
+  const text = await state.sources.text(key);
+  const problems = problemsOf(key, text);
+  editor.problems(problems);
+  state.codeTab = 'explain';
+  Object.assign(view, {
+    file: key,
+    dirty: state.sources.drafts().includes(key),
+    notes: [],
+    tabs: [],
+    tab: 'explain',
+    problems: problems.map((p, i) => ({ id: `${i}`, text: `Line ${p.line}: ${p.message}`, ...p })),
+    about: aboutFile(key, text),
+  });
+}
+
+/** Open one of the app's other files in the Code view (its typing kept as a draft, as a component's). */
+async function openOther(key) {
+  // Read first: a file that can't be read (gone, not UTF-8) leaves the open file as it is.
+  try {
+    // Changed by another editor since it was read, and nothing typed in it here: as it is now.
+    if (!state.sources.drafts().includes(key) && (await state.workspace.sync(key)) === true) status(`${key} changed outside the Builder; it's shown as it is now.`);
+    await state.sources.text(key);
+  } catch (error) {
+    status(`Can't open ${key}: ${unreadable(error)}`, 'danger');
+    if (error?.name === 'NotFoundError') { await listOtherFiles(); if (state.view === 'code') await showCode(); }
+    return;
+  }
+  state.codeEntry = key;
+  if (!/changed outside/.test(app.status)) status(`Opened ${key}.`);
+  await showCode();
 }
 
 /** The person typed: keep it as a draft, and show what it makes a moment after they stop. */
 function codeChanged(text) {
-  if (!state.entry) return;
-  state.sources.draft(state.entry, text);
-  codeView().dirty = state.sources.drafts().includes(state.entry);
+  const key = codeKey();
+  if (!key) return;
+  state.sources.draft(key, text);
+  codeView().dirty = state.sources.drafts().includes(key);
   clearTimeout(codeTimer);
+  if (state.codeEntry) {
+    codeTimer = setTimeout(() => renderOther(), 300);
+    return;
+  }
   codeTimer = setTimeout(async () => {
     await renderCode();
     // The preview is drawn while its tab shows (an iframe in a hidden pane isn't).
@@ -770,6 +851,7 @@ function codeChanged(text) {
  * (src/core/outputs.js, src/core/explain.js).
  */
 async function renderCode() {
+  if (state.codeEntry) return renderOther();
   const view = codeView();
   if (!view || !state.entry || isJsx(state.entry)) return;
   const key = state.entry;
@@ -808,7 +890,7 @@ function showTab() {
 
 /** Save the open file's draft: one undo step. Returns whether something was written. */
 async function saveCode() {
-  const key = state.entry;
+  const key = codeKey();
   if (!key || !state.sources.drafts().includes(key)) return false;
   const text = await state.sources.text(key);
   try {
@@ -820,7 +902,12 @@ async function saveCode() {
     status(result.changed ? `Saved ${key}.` : 'No change.', 'success');
     return result.changed;
   } catch (error) {
-    if (error instanceof Conflict) status(`${error.message}. Your text is still in the editor: copy it, then reopen the file.`, 'danger');
+    if (error instanceof Conflict) {
+      // The file as it is now (another editor's), so a save is never stuck: the person's text stays
+      // in the editor, and saving again writes it over theirs, knowingly.
+      await state.workspace.reload(key);
+      status(`${error.message}. Your text is still in the editor: Save again to write it over theirs, or copy it first to compare.`, 'danger');
+    }
     else status(`Not saved: ${error.message}`, 'danger');
     return false;
   }
@@ -1058,6 +1145,7 @@ async function createFile({ kind, name, address, props, fields = '', keep = '', 
     return;
   }
   state.keys = [...new Set([...state.keys, key])].sort();
+  if (newRecords) await listOtherFiles();
   state.sources.relist(state.keys);
   if (state.mode === 'folder') app.files = treeOf(state.keys);
   state.mapStale = true;
@@ -1309,7 +1397,19 @@ function wire() {
     else openFile(event.detail);
   };
   app.addEventListener('fileopen', pickFile);
-  app.addEventListener('codeopen', pickFile);
+  // The Code view's list: a component (as in Design), or one of the app's other files.
+  app.addEventListener('codeopen', async (event) => {
+    const key = event.detail;
+    if (typeof key !== 'string') return;
+    if (state.otherFiles.includes(key)) return openOther(key);
+    if (!state.keys.includes(key)) return;
+    // openFile leaves the Code view on the other file if the component can't be opened.
+    if (key !== state.entry) return openFile(key);
+    const fromOther = state.codeEntry !== null;
+    state.codeEntry = null;
+    if (fromOther) await showCode();
+    else selectHost();
+  });
   // From the keyboard, the step pressed becomes the current one (disabled), or the trail goes:
   // the focus moves to the trail's first step still enabled, or the first prop.
   app.addEventListener('selectpath', async (event) => {
