@@ -120,3 +120,41 @@ test('the app running: the Map\'s page opens its own address in the running app'
   await page.locator('#view-map button').click();
   await expect(page.locator('#see-page')).toHaveCount(0);
 });
+
+test('an app whose data is one SQLite file, with a run recipe: on a test database of its own, migrate first, then the app', async ({ page }) => {
+  const app = mkdtempSync(join(tmpdir(), 'zb-run-sqlite-'));
+  const files = {
+    'package.json': JSON.stringify({ name: 'sqlite-app', private: true, type: 'module', scripts: { start: 'node app.js', migrate: 'node migrate.js' } }),
+    'migrate.js': "import { DatabaseSync } from 'node:sqlite';\nnew DatabaseSync(process.env.APP_DATABASE_PATH).exec('CREATE TABLE IF NOT EXISTS visits (at TEXT)');\nconsole.log('migrated');\n",
+    'app.js': "import { createServer } from 'node:http';\nimport { DatabaseSync } from 'node:sqlite';\nconst db = new DatabaseSync(process.env.APP_DATABASE_PATH);\ncreateServer((q, s) => { db.exec(\"INSERT INTO visits VALUES ('now')\"); s.end('visits ' + db.prepare('SELECT count(*) AS n FROM visits').get().n); }).listen(Number(process.env.PORT), process.env.HOST, () => console.log('listening'));\n",
+  };
+  const { writeFileSync } = await import('node:fs');
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(app, name), text);
+  // The recipe kept outside the app, as npm run helper -- <folder> --recipe <file> gives it.
+  const own = await startHelper({ folder: app, builderOrigin: ORIGIN, recipe: { data: { file: 'APP_DATABASE_PATH' }, before: ['migrate'] } });
+  try {
+    const errors = await openBuilder(page);
+    await openFolder(page, files, { preview: false });
+    await page.locator('#view-run button').click();
+    await page.locator('#run-link input').fill(own.link);
+    await page.locator('#run-connect button').click();
+    const start = page.locator('#run-actions [data-action="start"]');
+    await expect(start.locator('[data-test-file]')).toContainText('a test database of its own (APP_DATABASE_PATH names it)');
+    await expect(start.locator('[data-before]')).toContainText('First: npm run migrate.');
+    await start.locator('button').click();
+    await expect(page.locator('#run-confirm-before')).toContainText('npm run migrate, which is node migrate.js');
+    await expect(page.locator('#run-confirm')).toContainText('On a test database of the helper\'s: APP_DATABASE_PATH names it');
+    await page.locator('#run-yes button').click();
+    await expect(page.locator('#run-state')).toHaveAttribute('data-state', 'ready');
+    await expect(page.locator('#run-log')).toContainText('> npm run migrate');
+    await expect(page.locator('#run-log')).toContainText('migrated');
+    const url = (await page.locator('#run-url').textContent()).trim().replace('localhost', '127.0.0.1');
+    // It answers from its test database (the helper's check that it answers counts as a visit too).
+    expect(await (await fetch(url)).text()).toMatch(/^visits [12]$/);
+    expect(readdirSync(app).some((name) => /\.db$/.test(name))).toBe(false);
+    expect(errors).toEqual([]);
+  } finally {
+    await own.close();
+    rmSync(app, { recursive: true, force: true });
+  }
+});

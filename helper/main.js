@@ -79,26 +79,76 @@ export function dataIn(folder) {
   return walk(folder, 0);
 }
 
+/** Databases that are one file (SQLite): an app whose recipe names its data file may use one. */
+const FILE_DATABASES = new Set(['better-sqlite3', 'sqlite3', 'sqlite', '@libsql/client']);
+/** A setting's name an app may ask the helper to set: upper case, not the system's, Node's, npm's or the helper's own. */
+const settingName = (name) => typeof name === 'string' && /^[A-Z][A-Z0-9_]{2,63}$/.test(name) && !NOT_SECRETS.has(name) && !/^(?:NODE|NPM)_/i.test(name);
+
 /**
- * What the helper may run in a folder: from its package.json. `keepsData` (dataIn's answer)
- * blocks starting the app, as a database package or a migrate script does.
+ * How to run an app on test data (plan/decisions/0011-run-recipes.md): a recipe file given to the
+ * helper when it starts (`--recipe <file>`), else package.json's `"zubra"` field. Returns
+ * `{ data, secrets, before, problems }`:
+ * - `data`: `{ kind: 'folder' }` for `"data": "DATA_DIR"` (a copy of data/ in DATA_DIR), `{ kind:
+ *   'file', name }` for `"data": { "file": "NAME" }` (the setting NAME names a test database file of
+ *   its own), or null;
+ * - `secrets`: setting names made up for each run of the app;
+ * - `before`: npm scripts of the app's run first, in order, on the same test data (like `migrate`);
+ * - `problems`: what is wrong with the recipe, in words (an app with a problem isn't started).
  */
-export function actionsOf(manifest, keepsData = null) {
+export function recipeOf(manifest, given = null) {
+  const source = given ?? manifest?.zubra ?? {};
+  const scripts = manifest?.scripts && typeof manifest.scripts === 'object' ? manifest.scripts : {};
+  const problems = [];
+  let data = null;
+  if (source.data === 'DATA_DIR') data = { kind: 'folder' };
+  else if (source.data && typeof source.data === 'object' && 'file' in source.data) {
+    if (settingName(source.data.file)) data = { kind: 'file', name: source.data.file };
+    else problems.push(`The recipe's data file is named by a setting like APP_DATABASE_PATH (capitals, digits and _), not a system, Node or npm one: ${JSON.stringify(source.data.file)} isn't one.`);
+  }
+  const secrets = Array.isArray(source.secrets) ? [...new Set(source.secrets.filter(settingName))] : [];
+  if (data?.kind === 'file' && secrets.includes(data.name)) problems.push(`${data.name} is the recipe's data file: it can't be a secret as well.`);
+  const before = [];
+  for (const id of Array.isArray(source.before) ? source.before : []) {
+    if (typeof id !== 'string' || typeof scripts[id] !== 'string') problems.push(`The recipe runs ${JSON.stringify(id)} first, but package.json has no script of that name.`);
+    else if (SCRIPTS.some((script) => script.serves && script.id === id)) problems.push(`The recipe runs ${id} first, but ${id} is the app itself.`);
+    else if (!before.includes(id)) before.push(id);
+  }
+  return { data, secrets, before, problems };
+}
+
+/**
+ * What the helper may run in a folder: from its package.json, and its run recipe (`given`, a
+ * recipe file's, else package.json's "zubra"). `keepsData` (dataIn's answer) blocks starting the
+ * app, as a database package or a migrate script does, unless the recipe says where its data is.
+ */
+export function actionsOf(manifest, keepsData = null, given = null) {
   if (!manifest) return [];
   const scripts = manifest.scripts && typeof manifest.scripts === 'object' ? manifest.scripts : {};
   const deps = { ...manifest.dependencies, ...manifest.devDependencies };
-  // An app that says where it keeps its data (`"zubra": { "data": "DATA_DIR" }`, as the Builder's
-  // do) runs on a copy of that folder: its data files are no reason to stop it. A database
-  // package or a migrate script still is (its data lives elsewhere).
-  const copies = manifest.zubra?.data === 'DATA_DIR';
-  // What dataIn finds (a .db file at the top, a migrations folder, node:sqlite) is data outside
-  // the declared folder: it still stops the app, declared or not.
-  const database = DATABASES.find((name) => name in deps) ?? (typeof scripts.migrate === 'string' ? 'a migrate script' : null) ?? keepsData;
+  const recipe = recipeOf(manifest, given);
+  // An app that says where it keeps its data in a folder (`"zubra": { "data": "DATA_DIR" }`, as
+  // the Builder's do) runs on a copy of that folder: its data files are no reason to stop it. A
+  // database package or a migrate script still is (its data lives elsewhere), and so is what
+  // dataIn finds (a .db file at the top, a migrations folder, node:sqlite): data outside the folder.
+  const copies = recipe.data?.kind === 'folder';
+  // An app whose recipe names its data file (SQLite) runs on a test database of its own: its
+  // migrations, its node:sqlite and its .db files are that file's. Another database still stops it.
+  const testFile = recipe.data?.kind === 'file' ? recipe.data.name : null;
+  const database = DATABASES.find((name) => name in deps && !(testFile && FILE_DATABASES.has(name)))
+    ?? (testFile ? null : (typeof scripts.migrate === 'string' ? 'a migrate script' : null) ?? keepsData);
+  const why = recipe.problems[0] ?? (database
+    ? `It keeps data (${database}) somewhere the helper can't copy: it starts an app only on test data. If its data is one SQLite file, a run recipe says which setting names it, and what to run first: in package.json's "zubra", or a file given to the helper (npm run helper -- <folder> --recipe <file>), like { "data": { "file": "APP_DATABASE_PATH" }, "before": ["migrate"] }.`
+    : null);
   const actions = [{ id: 'install', label: 'Install its packages', command: 'npm install --ignore-scripts', serves: false }];
   for (const { id, label, serves } of SCRIPTS) {
     if (typeof scripts[id] !== 'string') continue;
-    const blocked = serves && database ? `It keeps data (${database}) somewhere the helper can't copy: it starts an app only on a test copy of its data.` : null;
-    actions.push({ id, label, command: `npm run ${id}`, script: scripts[id], serves: Boolean(serves), blocked, copy: Boolean(serves && copies && !blocked) });
+    const blocked = serves ? why : null;
+    actions.push({
+      id, label, command: `npm run ${id}`, script: scripts[id], serves: Boolean(serves), blocked,
+      copy: Boolean(serves && copies && !blocked),
+      testFile: serves && !blocked ? testFile : null,
+      before: serves && !blocked ? recipe.before.map((step) => ({ id: step, script: scripts[step] })) : [],
+    });
   }
   return actions;
 }
@@ -110,9 +160,8 @@ const NOT_SECRETS = new Set([...ENVIRONMENT.map((name) => name.toUpperCase()), '
  * The secret settings an app says it needs (`"zubra": { "secrets": ["SESSION_SECRET"] }`), which
  * the helper makes up for each run of the app: upper-case names, not a system, Node or npm setting.
  */
-export function secretsOf(manifest) {
-  const names = Array.isArray(manifest?.zubra?.secrets) ? manifest.zubra.secrets : [];
-  return [...new Set(names.filter((name) => typeof name === 'string' && /^[A-Z][A-Z0-9_]{2,63}$/.test(name) && !NOT_SECRETS.has(name) && !/^(?:NODE|NPM|npm)_/i.test(name)))];
+export function secretsOf(manifest, given = null) {
+  return recipeOf(manifest, given).secrets;
 }
 
 /** npm's own script, run with this Node: no shell, nothing on PATH that could stand in for it. */
@@ -144,7 +193,7 @@ const plain = (text) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b
  * Returns `{ port, token, link, close }`; `link` is the Builder's address with the pairing in its
  * fragment (never sent to a server).
  */
-export async function startHelper({ folder, builderOrigin = 'http://localhost:5173', port: wanted = 0, keepaliveMs = 120_000, log = () => {} }) {
+export async function startHelper({ folder, builderOrigin = 'http://localhost:5173', port: wanted = 0, keepaliveMs = 120_000, recipe = null, log = () => {} }) {
   const root = resolve(folder);
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new Error(`no folder at ${root}`);
   const token = randomBytes(32).toString('base64url');
@@ -153,7 +202,11 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
   const manifestText = existsSync(join(root, 'package.json')) ? readFileSync(join(root, 'package.json'), 'utf8') : null;
   let manifest = null;
   try { manifest = manifestText ? JSON.parse(manifestText) : null; } catch { manifest = null; }
-  const pinned = actionsOf(manifest);
+  // The run recipe given when the helper started (a file's), if any: else package.json's, as it is.
+  const pinned = actionsOf(manifest, null, recipe);
+  // The recipe itself, as it was: a change to it (where the data is, the secrets, the steps) isn't
+  // used until the helper is started again, and confirmed again.
+  const pinnedRecipe = JSON.stringify(recipeOf(manifest, recipe));
   // The folder's npm settings, as they are now: npm reads them for every action.
   const npmrcAt = join(root, '.npmrc');
   const npmrc = existsSync(npmrcAt) ? readFileSync(npmrcAt, 'utf8') : null;
@@ -161,16 +214,21 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
   const current = () => {
     let now = null;
     try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { now = null; }
-    const fresh = actionsOf(now ?? manifest, dataIn(root));
+    const fresh = actionsOf(now ?? manifest, dataIn(root), recipe);
     // The scripts as pinned; whether one is blocked, or runs on a copy, as the folder is now.
     return pinned.map((action) => {
       const now = fresh.find((a) => a.id === action.id);
       const blocked = now?.blocked ?? null;
-      return { ...action, blocked, copy: Boolean(now?.copy && !blocked) };
+      return { ...action, blocked, copy: Boolean(now?.copy && !blocked), testFile: blocked ? null : (now?.testFile ?? null), beforeNow: now?.before ?? [] };
     });
   };
   const confirmed = new Set();
   const runs = new Map();
+  // The test database of an app whose recipe names its data file: made at its first run, kept for
+  // the helper's runs (an account made in one is there in the next), gone when the helper stops.
+  let testData = null;
+  // Its secrets, made up once and kept as long as it is: what the app stored with them still works.
+  let testSecrets = new Map();
   let nextRun = 1;
   let lastHeard = Date.now();
 
@@ -236,7 +294,7 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     return {
       folder: basename(root),
       same,
-      actions: same ? current().map(({ id, label, command, script, serves, blocked, copy }) => ({ id, label, command, script: script ?? null, serves, blocked, copy: Boolean(copy), confirmed: confirmed.has(id) })) : [],
+      actions: same ? current().map(({ id, label, command, script, serves, blocked, copy, testFile, before }) => ({ id, label, command, script: script ?? null, serves, blocked, copy: Boolean(copy), testFile: testFile ?? null, before: before ?? [], confirmed: confirmed.has(id) })) : [],
       runs: same ? [...runs.values()].map(({ id, action, state, url }) => ({ id, action, state, url })) : [],
     };
   }
@@ -253,8 +311,21 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
       try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.[chosen.id]; } catch { now = null; }
       if (now !== chosen.script) return { status: 409, body: { error: `package.json's ${chosen.id} script changed since the helper started: start the helper again to run the new one.` } };
     }
+    {
+      let now = null;
+      try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { now = null; }
+      if (JSON.stringify(recipeOf(now ?? manifest, recipe)) !== pinnedRecipe) return { status: 409, body: { error: 'The run recipe (package.json\'s "zubra") changed since the helper started: start the helper again.' } };
+    }
+    // What runs first (the recipe's before), as when the helper started: the same scripts, each as it was.
+    const before = chosen.before ?? [];
+    if (JSON.stringify(before.map((step) => step.id)) !== JSON.stringify((chosen.beforeNow ?? []).map((step) => step.id))) return { status: 409, body: { error: 'The run recipe\'s before changed since the helper started: start the helper again.' } };
+    for (const step of before) {
+      let now = null;
+      try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.[step.id]; } catch { now = null; }
+      if (now !== step.script) return { status: 409, body: { error: `package.json's ${step.id} script changed since the helper started: start the helper again to run the new one.` } };
+    }
     if (!confirmed.has(chosen.id)) {
-      if (confirm !== true) return { status: 409, body: { confirm: true, action: chosen.id, command: chosen.command, script: chosen.script ?? null, npmrc: npmrc !== null } };
+      if (confirm !== true) return { status: 409, body: { confirm: true, action: chosen.id, command: chosen.command, script: chosen.script ?? null, npmrc: npmrc !== null, before: before.map((step) => ({ command: `npm run ${step.id}`, script: step.script })), testFile: chosen.testFile ?? null } };
       confirmed.add(chosen.id);
     }
     for (const other of runs.values()) {
@@ -279,7 +350,10 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
     if (chosen.serves) {
       let now = null;
       try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { now = null; }
-      for (const name of secretsOf(now)) env[name] = randomBytes(32).toString('base64url');
+      for (const name of secretsOf(now, recipe)) {
+        if (chosen.testFile && !testSecrets.has(name)) testSecrets.set(name, randomBytes(32).toString('base64url'));
+        env[name] = chosen.testFile ? testSecrets.get(name) : randomBytes(32).toString('base64url');
+      }
     }
     let scratch = null;
     if (chosen.copy) {
@@ -294,11 +368,18 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
       }
       env.DATA_DIR = scratch;
     }
+    // The test database: the setting the recipe names points at a file of the helper's, never the
+    // app's own (that setting, wherever the person keeps it, is never read here).
+    if (chosen.serves && chosen.testFile) {
+      testData ??= mkdtempSync(join(tmpdir(), 'zb-test-data-'));
+      env[chosen.testFile] = join(testData, 'test.db');
+    }
     // --ignore-scripts: npm runs the named script only, not a pre- or post- script beside it (code
     // that was never shown or confirmed); for install, no package's install script.
-    const args = chosen.id === 'install' ? [cli, 'install', '--ignore-scripts'] : [cli, 'run', chosen.id, '--ignore-scripts'];
-    const child = spawn(process.execPath, args, { cwd: root, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-    const record = { id: `r${nextRun++}`, action: chosen.id, child, state: 'running', code: null, lines: [], total: 0, partial: '', url: null, scratch };
+    const main = chosen.id === 'install' ? [cli, 'install', '--ignore-scripts'] : [cli, 'run', chosen.id, '--ignore-scripts'];
+    // The recipe's before (like migrate), one after the other, on the same test data; then the app.
+    const steps = [...(chosen.serves ? before : []).map((step) => ({ id: step.id, script: step.script, label: `npm run ${step.id}`, args: [cli, 'run', step.id, '--ignore-scripts'] })), { id: chosen.id, script: chosen.script, label: chosen.command, args: main, last: true }];
+    const record = { id: `r${nextRun++}`, action: chosen.id, child: null, state: 'running', code: null, lines: [], total: 0, partial: '', url: null, scratch };
     runs.set(record.id, record);
     // Finished runs kept: the last twenty.
     const finished = [...runs.values()].filter((r) => r.state !== 'running' && r.state !== 'ready');
@@ -313,19 +394,43 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
         if (record.lines.length > MAX_LINES) record.lines.shift();
       }
     };
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
-    child.on('error', (error) => { take(Buffer.from(`\n${error.message}\n`)); record.state = 'failed'; throwAway(record); });
-    child.on('exit', (code) => {
-      // npm is done: nothing it left behind in its group keeps running (POSIX; Windows: stop's taskkill).
-      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* none left */ } }
-      if (record.partial) take(Buffer.from('\n'));
-      record.code = code;
-      if (record.state !== 'stopped') record.state = code === 0 ? 'done' : 'failed';
-      throwAway(record);
-    });
-    // An app the helper started: ready when it answers on its port.
-    if (appPort) waitForApp(record, appPort);
+    const begin = (index) => {
+      const step = steps[index];
+      // Each step's script as it was confirmed, checked again as it starts (an earlier step may run
+      // for minutes, while package.json can change).
+      if (step.script !== undefined) {
+        let now = null;
+        try { now = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts?.[step.id]; } catch { now = null; }
+        if (now !== step.script) {
+          take(Buffer.from(`package.json's ${step.id} script changed since the helper started: it wasn't run. Start the helper again to run the new one.\n`));
+          record.state = 'failed';
+          throwAway(record);
+          return;
+        }
+      }
+      if (steps.length > 1) take(Buffer.from(`> ${step.label}\n`));
+      const child = spawn(process.execPath, step.args, { cwd: root, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+      record.child = child;
+      child.stdout.on('data', take);
+      child.stderr.on('data', take);
+      child.on('error', (error) => { take(Buffer.from(`\n${error.message}\n`)); record.state = 'failed'; throwAway(record); });
+      child.on('exit', (code) => {
+        // npm is done: nothing it left behind in its group keeps running (POSIX; Windows: stop's taskkill).
+        if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* none left */ } }
+        if (record.partial) take(Buffer.from('\n'));
+        // A step before the app: on to the next, unless it failed or the run was stopped.
+        if (!step.last && record.state === 'running') {
+          if (code === 0) return begin(index + 1);
+          take(Buffer.from(`${step.label} failed (exit code ${code}): ${chosen.command} wasn't started.\n`));
+        }
+        record.code = code;
+        if (record.state !== 'stopped') record.state = code === 0 && step.last ? 'done' : 'failed';
+        throwAway(record);
+      });
+      // An app the helper started: ready when it answers on its port.
+      if (step.last && appPort) waitForApp(record, appPort);
+    };
+    begin(0);
     log(`helper: ${chosen.command} (${record.id})`);
     return { body: { run: record.id } };
   }
@@ -354,9 +459,9 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
   function stop(record) {
     if (record.state !== 'running' && record.state !== 'ready') return Promise.resolve();
     record.state = 'stopped';
-    const { pid } = record.child;
+    const pid = record.child?.pid;
     return new Promise((done) => {
-      if (record.child.exitCode !== null || pid === undefined) return done();
+      if (!record.child || record.child.exitCode !== null || pid === undefined) return done();
       const finished = setTimeout(done, 5000);
       record.child.once('exit', () => { clearTimeout(finished); done(); });
       if (process.platform === 'win32') execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
@@ -371,6 +476,12 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
   function throwAway(record) {
     if (!record.scratch) return;
     try { rmSync(record.scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); record.scratch = null; } catch { /* left in the temp folder */ }
+  }
+
+  /** The test database, gone with the helper (a file the app still had open is tried again). */
+  function dropTestData() {
+    if (!testData) return;
+    try { rmSync(testData, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); testData = null; testSecrets = new Map(); } catch { /* left in the temp folder */ }
   }
 
   // Not heard from the Builder for a while (its tab closed): what runs stops.
@@ -390,20 +501,24 @@ export async function startHelper({ folder, builderOrigin = 'http://localhost:51
       for (const record of runs.values()) {
         if (record.state !== 'running' && record.state !== 'ready') continue;
         record.state = 'stopped';
-        const { pid } = record.child;
-        if (pid === undefined) continue;
+        const pid = record.child?.pid;
+        if (pid === undefined) { throwAway(record); continue; }
         try {
           if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
           else process.kill(-pid, 'SIGKILL');
         } catch { /* already gone */ }
         throwAway(record);
       }
+      dropTestData();
     },
     async close() {
       clearInterval(watch);
       await Promise.all([...runs.values()].map(stop));
+      dropTestData();
       await new Promise((done) => server.close(done));
     },
+    /** Where the test database is, while the helper keeps one (for tests). */
+    testDataFolder: () => testData,
   };
 }
 
@@ -412,18 +527,31 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const args = process.argv.slice(2);
   const at = args.indexOf('--builder');
   const builderOrigin = at >= 0 ? args[at + 1] : 'http://localhost:5173';
-  const folder = args.find((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--builder');
-  if (!folder) {
-    console.error('Usage: npm run helper -- <folder> [--builder http://localhost:5173]');
+  const recipeAt = args.indexOf('--recipe');
+  const folder = args.find((arg, i) => !arg.startsWith('--') && args[i - 1] !== '--builder' && args[i - 1] !== '--recipe');
+  if (!folder || (recipeAt >= 0 && !args[recipeAt + 1])) {
+    console.error('Usage: npm run helper -- <folder> [--recipe <file>] [--builder http://localhost:5173]');
     process.exit(2);
   }
-  const helper = await startHelper({ folder, builderOrigin, log: (line) => console.log(line) });
+  // A run recipe kept outside the app (plan/decisions/0011-run-recipes.md): read once, now.
+  let recipe = null;
+  if (recipeAt >= 0) {
+    try {
+      recipe = JSON.parse(readFileSync(resolve(args[recipeAt + 1]), 'utf8').replace(/^\uFEFF/, ''));
+      if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)) throw new Error('it should hold an object: { "data": …, "secrets": […], "before": […] }');
+    } catch (error) {
+      console.error(`The recipe ${args[recipeAt + 1]} couldn't be read: ${error.message}`);
+      process.exit(2);
+    }
+  }
+  const helper = await startHelper({ folder, builderOrigin, recipe, log: (line) => console.log(line) });
   console.log([
     '',
     `The Builder's helper is running for ${resolve(folder)}`,
     '',
     'It runs this folder\'s own code when you ask it to, in the Builder: installing its packages, and',
     'its dev, start, test, check, typecheck and lint scripts. Only start it on a folder you trust.',
+    ...(recipe ? ['', `Its run recipe: ${args[recipeAt + 1]}.`] : []),
     '',
     'To connect the Builder, open this link (or paste it into the Builder\'s Run view):',
     '',

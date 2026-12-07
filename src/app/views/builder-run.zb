@@ -64,6 +64,15 @@
         <div zb-if={confirming} id="run-confirm" class="rn-confirm" role="group" aria-label="Run it?">
           <h3>Run “{confirming.label}”?</h3>
           <p>This runs <code>{confirming.command}</code>{confirming.script ? ', which is ' : ''}<code zb-if={confirming.script}>{confirming.script}</code>, in {helperFolder}: the folder's own code, on this computer. It is asked once per action.</p>
+          <div zb-if={confirming.before.length > 0} id="run-confirm-before">
+            <p>First, in order:</p>
+            <ul>
+              <zb-each items={confirming.before} as="step" key={step.id}>
+                <li><code>{step.command}</code>, which is <code>{step.script}</code></li>
+              </zb-each>
+            </ul>
+          </div>
+          <p zb-if={confirming.testFile} class="rn-sub">On a test database of the helper's: {confirming.testFile} names it, never your own.</p>
           <p zb-if={confirming.npmrc} class="rn-sub">npm also uses this folder's own settings, in its .npmrc file.</p>
           <div class="rn-buttons">
             <action-button id="run-yes" variant="primary" size="sm" onclick={() => emit('confirmrun', confirming.id)}>Run it</action-button>
@@ -80,6 +89,8 @@
               <code>{action.command}</code>
               <p zb-if={action.blocked} class="rn-sub">{action.blocked}</p>
               <p zb-if={action.copy} class="rn-sub" data-copy>It runs on a copy of its records (data/): whatever you add while trying it is thrown away when it stops, and the real records stay as they are.</p>
+              <p zb-if={action.testFile} class="rn-sub" data-test-file>It runs on a test database of its own ({action.testFile} names it), never yours: made the first time, kept while the helper runs (so what you set up is there next time), gone when the helper stops.</p>
+              <p zb-if={action.before && action.before.length > 0} class="rn-sub" data-before>First: {action.before.map((step) => 'npm run ' + step.id).join(', then ')}.</p>
             </li>
           </zb-each>
         </ul>

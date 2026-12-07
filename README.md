@@ -26,6 +26,17 @@ It prints a link: open it, or paste it into **Run**. **Run** then offers the fol
 - The helper only listens to this Builder, on this computer.
 - It runs only those fixed actions, never a command from the browser, and never a package's install script.
 - It stops everything when you press Ctrl+C, close its terminal, or close the Builder for two minutes.
+- It starts an app only on test data, never yours. An app the Builder made reads `data/` through `DATA_DIR`, and runs on a copy of it. An app whose data is one database file (SQLite) needs a **run recipe**. The recipe says which setting names that file, which secrets to make up, and what to run first ([ADR 0011](plan/decisions/0011-run-recipes.md)). Give it in package.json's `"zubra"`, or in a file of your own, so the app's repository doesn't change:
+
+  ```sh
+  npm run helper -- "path/to/your-app" --recipe "path/to/recipe.json"
+  ```
+
+  ```json
+  { "data": { "file": "APP_DATABASE_PATH" }, "secrets": ["APP_SECRET"], "before": ["migrate"] }
+  ```
+
+  The app then runs on a test database of the helper's. `migrate` runs on it first. It is kept between runs, and is gone when the helper stops.
 
 Three views, at the top:
 
