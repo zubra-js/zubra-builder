@@ -35,7 +35,7 @@ Three views, at the top:
   - Write the code in an editor; the preview and every compiler output follow what you type, before you save.
   - The outputs are server HTML, the element module, the standalone element, CSS, types, a page's server half, interface, manifest, editor data and the framework wrapper.
   - **Explain** says what each part of the file does in JavaScript terms.
-  - **New…** makes a component, page, frame or form from a few answers. A page goes in the app's components folder, its link goes in the app's menu, and it can use the folder's building blocks (imported and placed), all as one undo step. A form posts what was typed to a `'use server'` function, checked again on the server, and shows its answer.
+  - **New…** makes a component, page, frame or form from a few answers. A page goes in the app's components folder, its link goes in the app's menu, and it can use the folder's building blocks (imported and placed), all as one undo step. A form posts what was typed to a `'use server'` function, checked again on the server, and shows its answer. A form can keep what is sent as records (`records/<name>.js`, a JSON file in `data/`), and a page can list them ([ADR 0007](plan/decisions/0007-records.md)). When the Builder runs the app, it uses a copy of `data/`.
   - Ctrl+S saves, as one undo step.
 
 - **Select:** click anything in the preview. The inspector shows the tag, its file and line, and its props. The trail above it, or Escape, goes back up to the component; a click on the stage around the component selects it too.

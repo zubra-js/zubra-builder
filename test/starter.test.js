@@ -37,7 +37,7 @@ test('a new app: every component compiles, the router accepts it, and the Map re
   assert.ok(plan.ok, plan.error);
   assert.deepEqual(plan.files.map((file) => file.key), [
     '/components/app.zb', '/components/home-page.zb', '/components/our-menu-page.zb', '/components/an-order-page.zb',
-    '/components/error.zb', '/server.js', '/package.json', '/README.md', '/.gitignore',
+    '/components/error.zb', '/server.js', '/package.json', '/records/README.md', '/README.md', '/.gitignore',
   ]);
   assert.ok(plan.files.every((file) => file.why.length > 20), 'each file says what it is for');
   const files = filesOf(plan);

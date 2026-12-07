@@ -11,6 +11,7 @@ import { commit as libraryCommit, index as libraryIndex, sources as librarySourc
 import { addedErrors, compileErrors, EditRefused, findAttribute } from '../core/edit.js';
 import { relativeSpecifier, zbImports } from '../core/imports.js';
 import { addressProblem, appPlan, linkInFrame, suggestedAddress } from '../core/starter.js';
+import { fieldsOfModule, recordsKey, recordsModule, recordsNameProblem } from '../core/records.js';
 import { createSources } from '../core/sources.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
@@ -741,6 +742,7 @@ async function showCode() {
     canLink: Boolean(frameKey()),
     frame: frameKey() ?? '',
     blocks: await buildingBlocks(),
+    records: (await recordsInFolder()).map((r) => ({ value: r.key, label: `${r.name} (${r.fields.join(', ')})` })),
   });
   if (!state.entry) {
     Object.assign(view, { file: '', dirty: false, notes: [], tabs: [], problems: [], about: 'Open a file to edit its code.' });
@@ -892,6 +894,57 @@ async function buildingBlocks() {
   return blocks;
 }
 
+/**
+ * The app's records modules (records/<name>.js) that its components import, each with the fields
+ * it says its records hold: `[{ key, name, fields }]`.
+ */
+async function recordsInFolder() {
+  if (state.mode !== 'folder') return [];
+  const found = new Map();
+  for (const key of state.keys) {
+    if (isJsx(key)) continue;
+    let text;
+    try { text = await state.sources.text(key); } catch { continue; }
+    for (const { spec } of zbImports(text)) {
+      if (!spec.startsWith('.')) continue;
+      const at = resolveKey(key, spec);
+      if (/^\/records\/[a-z][a-zA-Z0-9]*\.js$/.test(at) && !found.has(at)) found.set(at, null);
+    }
+  }
+  const list = [];
+  for (const at of found.keys()) {
+    let text = null;
+    try { text = await state.workspace.store.read(at); } catch { continue; }
+    const fields = fieldsOfModule(text);
+    if (fields?.length) list.push({ key: at, name: at.slice('/records/'.length, -'.js'.length), fields });
+  }
+  return list.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/**
+ * The changes that make the open app say where it keeps its records: `"zubra": { "data":
+ * "DATA_DIR" }` in its package.json, and `data` in its .gitignore. None where they are already
+ * there, or where there is no package.json (nothing runs it).
+ */
+async function declareData() {
+  const store = state.workspace.store;
+  const read = async (key) => { try { return await store.read(key); } catch { return null; } };
+  const changes = [];
+  const manifestText = await read('/package.json');
+  if (manifestText === null) return changes;
+  let manifest;
+  try { manifest = JSON.parse(manifestText); } catch { return changes; }
+  if (manifest?.zubra?.data !== 'DATA_DIR') {
+    const next = { ...manifest, zubra: { ...(manifest.zubra ?? {}), data: 'DATA_DIR' } };
+    const eol = manifestText.includes('\r\n') ? '\r\n' : '\n';
+    changes.push({ key: '/package.json', text: `${JSON.stringify(next, null, 2).replace(/\n/g, eol)}${eol}`, from: manifestText });
+  }
+  const ignore = await read('/.gitignore');
+  if (ignore === null) changes.push({ key: '/.gitignore', text: 'data\n', create: true });
+  else if (!/^\/?data\/?\s*$/m.test(ignore)) changes.push({ key: '/.gitignore', text: `${ignore}${ignore.endsWith('\n') || ignore === '' ? '' : '\n'}data\n`, from: ignore });
+  return changes;
+}
+
 /** The file whose component is `<tag>`, or null. */
 async function tagOwner(tag) {
   for (const key of state.keys) {
@@ -913,7 +966,7 @@ const titleOf = (tag) => {
  * `linkInFrame`): one change, one undo step. Then open it. When what was typed is refused, the form
  * stays open, and the status line says why.
  */
-async function createFile({ kind, name, address, props, fields = '', folder, link = false, uses = [] } = {}) {
+async function createFile({ kind, name, address, props, fields = '', keep = '', shows = '', folder, link = false, uses = [] } = {}) {
   const tag = String(name ?? '').trim();
   const page = kind === 'page';
   const route = page ? String(address ?? '').trim() : '';
@@ -935,9 +988,39 @@ async function createFile({ kind, name, address, props, fields = '', folder, lin
   const blocks = await buildingBlocks();
   const used = (Array.isArray(uses) ? uses : []).map((use) => blocks.find((block) => block.key === use)).filter(Boolean)
     .map((block) => ({ path: relativeSpecifier(key, block.key), tag: block.tag, answers: block.answers }));
+  // Records: a form that keeps what is sent (its records module made with it, unless there is one),
+  // or a page that shows them (src/core/records.js).
+  const keepName = kind === 'form' ? String(keep ?? '').trim() : '';
+  let keeps = null;
+  let newRecords = null;
+  if (keepName) {
+    const problem = recordsNameProblem(keepName);
+    if (problem) { status(problem, 'danger'); return; }
+    const at = recordsKey(keepName);
+    let existing = null;
+    try { existing = await state.workspace.store.read(at); } catch { existing = null; }
+    const wanted = fieldsOf(fields).map((f) => f.name);
+    if (existing === null) newRecords = { key: at, text: recordsModule({ name: keepName, fields: wanted }) };
+    else {
+      // Kept with records that already exist: they must keep every field this form sends.
+      const have = fieldsOfModule(existing);
+      const missing = have ? wanted.filter((name) => !have.includes(name)) : wanted;
+      if (missing.length) {
+        status(`${at} keeps ${have ? have.join(', ') : 'fields the Builder can\'t read'}, not ${missing.join(', ')}: add those to its fields, or keep this form's records under another name.`, 'danger');
+        return;
+      }
+    }
+    keeps = { name: keepName, path: relativeSpecifier(key, at) };
+  }
+  let showing = null;
+  if (page && typeof shows === 'string' && shows) {
+    const known = (await recordsInFolder()).find((r) => r.key === shows);
+    if (!known) { status(`${shows} isn't a records module the Builder can read.`, 'danger'); return; }
+    showing = { name: known.name, path: relativeSpecifier(key, known.key), fields: known.fields };
+  }
   const made = kind === 'form'
-    ? formFile({ tag, fields: fieldsOf(fields) })
-    : componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '' });
+    ? formFile({ tag, fields: fieldsOf(fields), keep: keeps })
+    : componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '', shows: showing });
   if (!made.ok) { status(made.error, 'danger'); return; }
   // What the Builder writes compiles, with the components it uses: else nothing is written.
   let around = {};
@@ -947,6 +1030,12 @@ async function createFile({ kind, name, address, props, fields = '', folder, lin
   const broken = compileErrors(state.compiler, key, { ...around, [key]: made.text });
   if (broken.length) { status(`${key} wouldn't compile (${broken[0].message}), so nothing was written.`, 'danger'); return; }
   const changes = [{ key, text: made.text, create: true }];
+  if (newRecords) {
+    changes.push({ key: newRecords.key, text: newRecords.text, create: true });
+    // The app's first records: it says where it keeps them (so the helper runs it on a copy), and
+    // git leaves them out, if it doesn't already (an app made before records, or by hand).
+    changes.push(...await declareData());
+  }
   // The page's link in the app's menu, if the menu has one place for it and it still compiles.
   let linked = '';
   let unlinked = '';
@@ -975,7 +1064,8 @@ async function createFile({ kind, name, address, props, fields = '', folder, lin
   if (codeView()) codeView().creating = false;
   const linkNote = linked ? ` Its link is in ${linked}'s menu.` : unlinked ? ` Its link wasn't added to ${frame}: ${unlinked}. Add <a href="${route}"> where you want it.` : '';
   await openFile(key);
-  const next = kind === 'form' ? ` To put it on a page: New…, A page, and tick <${tag}>. It works once the app runs (npm run dev): the Builder's preview doesn't run the server.` : '';
+  const kept = keeps ? ` What is sent is kept in ${keeps.name} (${recordsKey(keepName)}${newRecords ? ', made with it' : ''}): New…, A page, "It shows records" lists them.` : '';
+  const next = kind === 'form' ? `${kept} To put it on a page: New…, A page, and tick <${tag}>. It works once the app runs (Run): the Builder's preview doesn't run the server.` : '';
   status(`Made ${key}.${linkNote} It's yours: edit it here. Undo takes it away${linked ? ', link and all' : ''}.${next}`, linked || !unlinked ? 'success' : 'neutral');
 }
 

@@ -79,6 +79,7 @@
               </div>
               <code>{action.command}</code>
               <p zb-if={action.blocked} class="rn-sub">{action.blocked}</p>
+              <p zb-if={action.copy} class="rn-sub" data-copy>It runs on a copy of its records (data/): whatever you add while trying it is thrown away when it stops, and the real records stay as they are.</p>
             </li>
           </zb-each>
         </ul>
