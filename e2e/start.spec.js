@@ -194,3 +194,38 @@ test('a frame deleted outside the Builder: the page is still previewed, alone, a
   await expect(preview.locator('app-shell')).toHaveCount(0);
   await expect(page.locator('#in-frame')).toHaveCount(0);
 });
+
+test('New: a form, whose answers go to a function on the server; then a page that uses it', async ({ page }) => {
+  await openBuilder(page);
+  await openFolder(page, appFiles({ name: 'Corner Bakery', pages: [{ title: 'Home', address: '/' }] }));
+  await page.locator('#view-code button').click();
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('form');
+  await expect(page.locator('#new-props')).toHaveCount(0);
+  await page.locator('#new-name input').fill('contact-form');
+  await page.locator('#new-fields input').fill('name, email: email, message: long text');
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-form.zb');
+  const made = await stored(page, 'components/contact-form.zb');
+  expect(made).toContain("'use server'");
+  expect(made).toContain('<form action={send} onaction={answered}>');
+  await expect(page.locator('#status')).toContainText('To put it on a page');
+  // Explain: the server function and the form; the server half has the function.
+  await expect(page.locator('#explain [data-note="action"]')).toHaveCount(2);
+  await expect(page.locator('#explain [data-note="action"]').first()).toContainText('runs on the server');
+  await page.locator('[data-tab="server"]').click();
+  await expect(page.locator('#output-host .cm-content')).toContainText('Fill in email');
+  // A page that uses it: imported, placed, and linked in the menu.
+  await page.locator('#code-new button').click();
+  await page.locator('#new-kind select').selectOption('page');
+  await page.locator('#new-name input').fill('contact-page');
+  await page.locator('#new-address input').fill('/contact');
+  await page.locator('#new-uses [data-use="/components/contact-form.zb"] input').check();
+  await page.locator('#new-make button').click();
+  await expect.poll(async () => (await builderState(page)).entry).toBe('/components/contact-page.zb');
+  const contact = await stored(page, 'components/contact-page.zb');
+  expect(contact).toContain("import './contact-form.zb'");
+  expect(contact).toContain('<contact-form said={said}></contact-form>');
+  expect(contact).toContain('export async function load({ params, result })');
+  expect(await stored(page, 'components/app.zb')).toContain('<a href="/contact"');
+});

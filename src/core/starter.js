@@ -7,7 +7,7 @@
 // starter): `package.json`, a Node `server.js` with `@zubra/server` and `@zubra/router`, and in
 // `components/` the app's frame (`app.zb`, the router's shell, with a link to each page), the
 // error page (`error.zb`) and one file per page (`'use route /address'`).
-import { componentFile, plainText, validTag } from './scaffold.js';
+import { componentFile, plainText, RESERVED, validTag } from './scaffold.js';
 import { findAttribute } from './edit.js';
 import { scan } from './scanner.js';
 
@@ -18,9 +18,6 @@ export const COMPONENTS = '/components';
 
 const SHELL_TAG = 'app-shell';
 const ERROR_TAG = 'error-page';
-
-/** Words JavaScript keeps for itself: a :param becomes a prop, and a prop can't be one of them. */
-const RESERVED = new Set('arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield'.split(' '));
 
 /**
  * What is wrong with a page's address, in words, or null. An address is `/`, or parts between
@@ -37,7 +34,7 @@ export function addressProblem(address) {
     if (part.startsWith(':')) {
       const name = part.slice(1);
       if (!/^[a-z][a-zA-Z0-9]*$/.test(name)) return `:${name} can't name a part of the address: start with a lower-case letter, then letters and digits, like :id or :orderId.`;
-      if (RESERVED.has(name) || name === 'title' || name === 'route') return `:${name} can't name a part of the address: JavaScript, the page's title or the router already use that name.`;
+      if (RESERVED.has(name) || name === 'title' || name === 'route' || name === 'said') return `:${name} can't name a part of the address: JavaScript, the page's title or the router already use that name.`;
       if (params.has(name)) return `:${name} is in the address twice: name each part once.`;
       params.add(name);
     } else if (!/^[A-Za-z0-9._~-]+$/.test(part) || /^\.+$/.test(part)) {
@@ -106,8 +103,8 @@ export function appPlan({ name, pages = [] } = {}) {
     add(page.key, made.text, `The page at ${page.address}. Its load runs on the server for each visit; what it returns becomes its props.`);
   }
   add(`${COMPONENTS}/error.zb`, errorText(), 'What people see at an address with no page, or when a page fails. The router finds it by its name, error.zb.');
-  add('/server.js', serverText(title), 'The server: Node\'s http module. Zubra\'s server compiles the components and sends them to the browser; its router sends each address to its page.');
-  add('/package.json', packageText(packageName(title), title), 'What npm installs (Zubra\'s compiler, runtime, server and router), and the commands: npm run dev, npm start.');
+  add('/server.js', serverText(title), 'The server: Node\'s http module. Zubra\'s server compiles the components and sends them to the browser; its router sends each address to its page; its actions run what a form sends.');
+  add('/package.json', packageText(packageName(title), title), 'What npm installs (Zubra\'s compiler, runtime, server, router and actions), and the commands: npm run dev, npm start.');
   add('/README.md', readmeText(title, files.map((file) => ({ key: file.key, why: file.why }))), 'How to run the app, and what each file is.');
   add('/.gitignore', 'node_modules\n', 'Tells git to leave out what npm installs.');
   return { ok: true, files, pages: planned };
@@ -166,6 +163,7 @@ function serverText(title) {
 import { createServer } from 'node:http';
 import { createZubra } from '@zubra/server';
 import { createRouter } from '@zubra/router';
+import { createActions } from '@zubra/actions';
 
 if (process.argv.includes('--dev')) process.env.NODE_ENV = 'development';
 const development = process.env.NODE_ENV === 'development';
@@ -175,9 +173,13 @@ const components = 'components';
 const zubra = createZubra({ components, cache: true, reload: development });
 // Every page: a component that says 'use route /its-address'. app.zb is drawn around each one,
 // and error.zb is shown when an address has no page.
-const router = await createRouter({ zubra, components });
+// Forms: a component's function that says 'use server' runs here when its form is sent; the
+// script put on every page sends those forms without leaving the page.
+const actions = await createActions({ components });
+const router = await createRouter({ zubra, components, actions, head: actions.script() });
 
 const server = createServer(async (req, res) => {
+  if (await actions.handle(req, res)) return;
   if (zubra.handle(req, res)) return;
   if (await router.handle(req, res)) return;
   await router.notFound(req, res);
@@ -198,7 +200,7 @@ function packageText(name, title) {
       dev: 'node --watch-path=components --watch-path=server.js server.js --dev',
       start: 'node server.js',
     },
-    dependencies: Object.fromEntries(['compiler', 'router', 'runtime', 'server'].map((part) => [`@zubra/${part}`, `^${ZUBRA_VERSION}`])),
+    dependencies: Object.fromEntries(['actions', 'compiler', 'router', 'runtime', 'server'].map((part) => [`@zubra/${part}`, `^${ZUBRA_VERSION}`])),
     engines: { node: '>=20.19.0' },
   };
   return `${JSON.stringify(manifest, null, 2)}\n`;

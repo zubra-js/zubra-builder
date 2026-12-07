@@ -133,3 +133,54 @@ These are as ADR 0005 leaves them:
 npm test                         → 90 / 90
 npx playwright test (×4)         → 288 / 288   (72 tests)
 ```
+
+## Round 3: forms (ADR 0005, decision 8)
+
+**What changed:**
+- A new app's server serves `@zubra/actions`.
+- **New…** makes **a form** from its fields. Its `<form action={send}>` posts to a `'use server'` function, which reads and checks each field and answers.
+- A page that uses the form passes the answer on, for a browser without JavaScript.
+- Explain says what the server function and the form do. **Server half** shows the function, and any component with one now has a server half.
+
+**On Zubra's own server.** The test generated an app with a contact form on `/contact`, ran `npm install` (`@zubra/actions` 6.0.6 among the packages), started `node server.js`, then:
+
+```text
+GET /contact             → <form action="/_zb/action/contact-form/send" method="post">, the actions script in <head>
+script post, no email    → 200 {"error":"Fill in email."}
+script post, filled      → 200 {"message":"Thank you: it was sent."}
+no JavaScript, no email  → 303 → /contact, and the page says "Fill in email."
+no JavaScript, filled    → 303 → /contact, and the page says "Thank you: it was sent."
+real browser (Chromium)  → fill in, Send: "Thank you: it was sent.", still on /contact
+```
+
+**Tests:**
+- `test/forms.test.js` (8):
+  - fields as typed;
+  - the form compiles, posts to its action's address, and its checks are in the server half and not in the browser's module;
+  - Explain's two notes;
+  - words a field can't be named;
+  - numbers, run through the real server half: empty or missing is null and refused, and an optional number given as text is refused;
+  - the page's `load({ result })` passes `said`;
+  - server functions are found with default parameters and comments, and not when commented out.
+- `e2e/start.spec.js` (+1): New… makes a form, Explain and Server half describe it, and a page that uses it is wired, linked and passes on the answer.
+
+**The review round**, twelve confirmed findings, all fixed:
+- **Servers that wouldn't start:**
+  - A field named `formData`, `let` or `static` compiled, but gave a server half that throws when it is loaded, so the app's server wouldn't start. These names are now refused.
+  - **New…** also compiles what it writes, with the components it uses, and writes nothing if that fails.
+- **Lost answers.** Without JavaScript, the answer was lost. It now comes back through the page's `load`.
+- **Numbers:**
+  - A required number left out of the post read as 0, and passed.
+  - An optional number was never checked.
+- **Explain and the outputs:**
+  - Explain missed server functions with default parameters, or with a comment before `'use server'`.
+  - A destructured parameter garbled the note.
+  - Any `{…}` action was called a server function.
+  - Text that only mentioned `'use server'` switched on the Server half.
+
+  `serverFunctions` now reads them properly, and Explain and the outputs both use it.
+
+```text
+npm test                         → 98 / 98
+npx playwright test (×4)         → 292 / 292   (73 tests)
+```

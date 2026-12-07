@@ -3,6 +3,7 @@
 //
 // Each output says, in plain words, what it is for, so someone who knows JavaScript but not Zubra
 // can see what their `.zb` file becomes.
+import { serverFunctions } from './explain.js';
 
 /** The outputs, in the order the Workbench shows them. */
 const OUTPUTS = [
@@ -11,7 +12,7 @@ const OUTPUTS = [
   { id: 'element', emit: 'element', label: 'Standalone element', language: 'javascript', about: 'The same element as one plain class with no runtime import: what you would write by hand with customElements.define.' },
   { id: 'css', emit: 'css', label: 'CSS', language: 'css', about: 'The component\'s <style>, scoped so it only reaches this component.' },
   { id: 'dts', emit: 'dts', label: 'Types', language: 'typescript', about: 'TypeScript declarations for the element and its props, so editors can check code that uses it.' },
-  { id: 'server', emit: 'server', label: 'Server half', language: 'javascript', about: 'A page\'s server half: its `load` function and route, run on the server for each request. Only pages have one.', pagesOnly: true },
+  { id: 'server', emit: 'server', label: 'Server half', language: 'javascript', about: 'What runs on the server, never in the browser: a page\'s `load` and route, and a component\'s \'use server\' functions (what its forms post to).', pagesOnly: true },
   { id: 'interface', emit: 'interface', label: 'Interface', language: 'json', about: 'What the router and tools read about the component: its tag, props, slots, events and route.' },
   { id: 'manifest', emit: 'manifest', label: 'Manifest', language: 'json', about: 'The component\'s description in the Custom Elements Manifest standard, read by documentation tools and IDEs.' },
   { id: 'html-data', emit: 'html-data', label: 'Editor data', language: 'json', about: 'Autocomplete data for HTML editors (VS Code\'s customData format): the tag and its attributes.' },
@@ -30,8 +31,10 @@ export function outputsOf(compiler, key, files) {
     const described = compiler.request({ emit: 'interface', path: key, files });
     isPage = described.ok && JSON.parse(described.output).route?.kind === 'page';
   } catch { isPage = false; }
+  // A component with a server function (what a form posts to) has a server half too.
+  if (serverFunctions(files[key] ?? '').length) isPage = true;
   return OUTPUTS.map(({ id, emit, label, language, about, pagesOnly }) => {
-    if (pagesOnly && !isPage) return { id, label, language, about, ok: false, text: '', problems: [], note: 'Only pages have a server half: this component has no \'use route\'.' };
+    if (pagesOnly && !isPage) return { id, label, language, about, ok: false, text: '', problems: [], note: 'Only pages, and components with a \'use server\' function, have a server half: this one has neither.' };
     let response;
     try {
       response = compiler.request({ emit, path: key, files });

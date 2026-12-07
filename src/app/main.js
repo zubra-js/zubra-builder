@@ -8,7 +8,7 @@ import './views/builder-app.zb';
 import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
-import { addedErrors, compileErrors, EditRefused } from '../core/edit.js';
+import { addedErrors, compileErrors, EditRefused, findAttribute } from '../core/edit.js';
 import { relativeSpecifier, zbImports } from '../core/imports.js';
 import { addressProblem, appPlan, linkInFrame, suggestedAddress } from '../core/starter.js';
 import { createSources } from '../core/sources.js';
@@ -25,9 +25,9 @@ import { inspectorRows } from './inspector.js';
 import { usageOf } from './usage.js';
 import { mapViewOf } from './map-view.js';
 import { createEditor, createViewer } from './code-editor.js';
-import { explain } from '../core/explain.js';
+import { explain, serverFunctions } from '../core/explain.js';
 import { outputsOf } from '../core/outputs.js';
-import { componentFile } from '../core/scaffold.js';
+import { componentFile, fieldsOf, formFile } from '../core/scaffold.js';
 
 const app = document.querySelector('builder-app');
 
@@ -876,8 +876,12 @@ async function buildingBlocks() {
     let text;
     try { text = await state.sources.text(key); } catch { continue; }
     if (/['"]use (?:route|layout)\b/.test(text)) continue;
-    const tag = scan(text).host?.name;
-    if (tag && tag.includes('-')) blocks.push({ key, tag });
+    const doc = scan(text);
+    const tag = doc.host?.name;
+    // A form (a server function, and a `said` prop for the answer after a send without JavaScript):
+    // a page that uses it passes it that answer from its load.
+    const answers = serverFunctions(text).length > 0 && Boolean(findAttribute(text, doc.host, 'said'));
+    if (tag && tag.includes('-')) blocks.push({ key, tag, answers });
   }
   return blocks;
 }
@@ -903,7 +907,7 @@ const titleOf = (tag) => {
  * `linkInFrame`): one change, one undo step. Then open it. When what was typed is refused, the form
  * stays open, and the status line says why.
  */
-async function createFile({ kind, name, address, props, folder, link = false, uses = [] } = {}) {
+async function createFile({ kind, name, address, props, fields = '', folder, link = false, uses = [] } = {}) {
   const tag = String(name ?? '').trim();
   const page = kind === 'page';
   const route = page ? String(address ?? '').trim() : '';
@@ -924,9 +928,18 @@ async function createFile({ kind, name, address, props, folder, link = false, us
   if (taken && taken !== key) { status(`<${tag}> is already the component in ${taken}: pick another name.`, 'danger'); return; }
   const blocks = await buildingBlocks();
   const used = (Array.isArray(uses) ? uses : []).map((use) => blocks.find((block) => block.key === use)).filter(Boolean)
-    .map((block) => ({ path: relativeSpecifier(key, block.key), tag: block.tag }));
-  const made = componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '' });
+    .map((block) => ({ path: relativeSpecifier(key, block.key), tag: block.tag, answers: block.answers }));
+  const made = kind === 'form'
+    ? formFile({ tag, fields: fieldsOf(fields) })
+    : componentFile({ tag, props: parsed, slot: kind === 'component', route, layout: kind === 'frame' ? String(address ?? '').trim() || '/' : '', uses: used, title: page ? titleOf(tag) : '' });
   if (!made.ok) { status(made.error, 'danger'); return; }
+  // What the Builder writes compiles, with the components it uses: else nothing is written.
+  let around = {};
+  for (const use of uses) {
+    try { around = { ...around, ...(await closure(use)) }; } catch { /* a block that can't be read: the check below says what is wrong */ }
+  }
+  const broken = compileErrors(state.compiler, key, { ...around, [key]: made.text });
+  if (broken.length) { status(`${key} wouldn't compile (${broken[0].message}), so nothing was written.`, 'danger'); return; }
   const changes = [{ key, text: made.text, create: true }];
   // The page's link in the app's menu, if the menu has one place for it and it still compiles.
   let linked = '';
@@ -956,7 +969,8 @@ async function createFile({ kind, name, address, props, folder, link = false, us
   if (codeView()) codeView().creating = false;
   const linkNote = linked ? ` Its link is in ${linked}'s menu.` : unlinked ? ` Its link wasn't added to ${frame}: ${unlinked}. Add <a href="${route}"> where you want it.` : '';
   await openFile(key);
-  status(`Made ${key}.${linkNote} It's yours: edit it here. Undo takes it away${linked ? ', link and all' : ''}.`, linked || !unlinked ? 'success' : 'neutral');
+  const next = kind === 'form' ? ` To put it on a page: New…, A page, and tick <${tag}>. It works once the app runs (npm run dev): the Builder's preview doesn't run the server.` : '';
+  status(`Made ${key}.${linkNote} It's yours: edit it here. Undo takes it away${linked ? ', link and all' : ''}.${next}`, linked || !unlinked ? 'success' : 'neutral');
 }
 
 // ---- Start an app: a new app's files, from its name and pages (src/core/starter.js) ------------

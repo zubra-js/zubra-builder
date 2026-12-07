@@ -70,12 +70,16 @@ test('the frame links to each page it can (not one whose address has a :param); 
   assert.match(server, /import \{ createZubra \} from '@zubra\/server'/);
   assert.match(server, /import \{ createRouter \} from '@zubra\/router'/);
   assert.ok(server.indexOf('zubra.handle') < server.indexOf('router.handle') && server.indexOf('router.handle') < server.indexOf('router.notFound'));
+  // Forms: the actions first (as create-zubra's server does), their script on every page.
+  assert.match(server, /import \{ createActions \} from '@zubra\/actions'/);
+  assert.ok(server.indexOf('await actions.handle') < server.indexOf('zubra.handle(req'));
+  assert.match(server, /createRouter\(\{ zubra, components, actions, head: actions\.script\(\) \}\)/);
   assert.match(server, /^\/\/ Corner Bakery's server/);
   const pkg = JSON.parse(files['/package.json']);
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.scripts.start, 'node server.js');
   assert.match(pkg.scripts.dev, /--dev$/);
-  assert.deepEqual(Object.keys(pkg.dependencies), ['@zubra/compiler', '@zubra/router', '@zubra/runtime', '@zubra/server']);
+  assert.deepEqual(Object.keys(pkg.dependencies), ['@zubra/actions', '@zubra/compiler', '@zubra/router', '@zubra/runtime', '@zubra/server']);
   // The version the Builder's own compiler and router are.
   const builder = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   assert.equal(ZUBRA_VERSION, builder.dependencies['@zubra/compiler']);

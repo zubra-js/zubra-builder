@@ -49,8 +49,16 @@ Zubra's own starter (`npm create zubra`, framework `server`) writes a server wit
    - **Show in its frame** turns it off. Variants are shown without frames.
    - A frame that doesn't compile: the page is shown alone, and the status line says which frame.
 
+8. **Forms send what was typed to the server, with Zubra's actions:**
+   - The starter's server serves `@zubra/actions` before anything else, as create-zubra's server does. It passes them to the router (`createRouter({ actions, head: actions.script() })`), so every page has the script that sends a form in the background.
+   - **New…** makes **a form** from its fields: `name, email: email, phone?: text, message: long text`. The kinds are text, email, number, long text and yes/no; `?` marks a field as optional.
+   - The form's `<form action={send}>` posts to `export async function send(formData) { 'use server' … }`. That function reads each field and checks the required ones again (a browser without JavaScript skips nothing). It leaves one line for the person's own code, and returns an answer that the form shows.
+   - Explain says what both do. The **Server half** output shows the function, which never reaches the browser.
+   - A page uses the form like any building block: **New…**, a page, and tick it. Without JavaScript the post comes back to the page, and the page's `load` passes the form's answer (`result`) to the form as `said`, so the answer still shows.
+   - A field's name is a variable in the server function. JavaScript's reserved words, and the names the form's own code uses (`formData`, `send`, …), are refused. Whatever **New…** writes must compile, or nothing is written.
+   - The Builder's preview doesn't run the server, so sending a form works once the app runs. The status line says so.
+
 ## Not decided here
 
 - Running the app from the Builder. Today the README and the status line say `npm install`, then `npm run dev`. That needs the local helper (ADR 0003, S2).
-- Forms and actions (`@zubra/actions`) in a new app.
 - Showing `package.json`, `server.js` and the README in the Builder's file tree, which lists `.zb` files only.
