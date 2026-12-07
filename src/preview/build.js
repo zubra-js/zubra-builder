@@ -10,6 +10,7 @@
 //   index>:<offset>"`, its offset in the real file. The file on disk is never changed.
 // - The document has its own Content Security Policy and talks to the Builder only through
 //   `postMessage` (bridge.js; plan/decisions/0001, decision 5).
+import { importSpecifiers } from '../core/imports.js';
 import { scan } from '../core/scanner.js';
 import { bridge } from './bridge.js';
 
@@ -24,13 +25,23 @@ export const SOURCE_ATTRIBUTE = 'data-zb-at';
 export function instrument(src, index) {
   const doc = scan(src);
   const marks = doc.elements
-    .filter((element) => element !== doc.host && isUnder(element, doc.host) && !/^zb-/i.test(element.name))
+    .filter((element) => element !== doc.host && isUnder(element, doc.host) && !/^zb-/i.test(element.name) && !inRawText(element))
     .map((element) => ({ at: element.tag.nameRange.end, text: ` ${SOURCE_ATTRIBUTE}="${index}:${element.start}"` }))
     .sort((a, b) => b.at - a.at);
   let out = src;
   for (const mark of marks) out = out.slice(0, mark.at) + mark.text + out.slice(mark.at);
   return out;
 }
+
+/**
+ * Elements whose content HTML reads as text: what looks like a tag inside one is text, so a mark
+ * there would show up in the page (and can't be clicked anyway).
+ */
+const RAW_TEXT = new Set(['textarea', 'title', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+const inRawText = (element) => {
+  for (let e = element.parent; e; e = e.parent) if (RAW_TEXT.has(e.name.toLowerCase())) return true;
+  return false;
+};
 
 const isUnder = (element, host) => {
   for (let e = element.parent; e; e = e.parent) if (e === host) return true;
@@ -56,8 +67,6 @@ export function resolveKey(from, spec) {
   return parts.join('/');
 }
 
-/** Static imports and re-exports with a relative specifier, as `[statement, specifier]`. */
-const RELATIVE = /\b(?:import\s*|(?:import|export)\s[^;'"]*?\bfrom\s*)(["'])(\.{1,2}\/[^"']+)\1/g;
 
 /**
  * The bare specifier a project's own `.js` module gets in the preview's import map. A package's
@@ -75,17 +84,23 @@ export const localSpecifier = (key) => (key.startsWith('/') ? `@builder-local${k
 export function localImports(modules, files, extras) {
   const locals = {};
   const missing = [];
-  const rewrite = (code, from) => code.replace(RELATIVE, (statement, quote, spec) => {
-    const key = resolveKey(from, spec);
-    // `./x.js` from a `.zb` import: join merges it.
-    if (isComponentModule(key, files)) return statement;
-    if (!(key in extras)) { missing.push({ key: from, spec }); return statement; }
-    if (!(localSpecifier(key) in locals)) {
-      locals[localSpecifier(key)] = '';
-      locals[localSpecifier(key)] = rewrite(extras[key], key);
+  // The module's real static imports with a relative specifier (src/core/imports.js: not ones in
+  // comments or strings), rewritten by position, last first.
+  const rewrite = (code, from) => {
+    let out = code;
+    for (const { spec, start, end } of importSpecifiers(code).filter(({ spec }) => /^\.{1,2}\//.test(spec)).reverse()) {
+      const key = resolveKey(from, spec);
+      // `./x.js` from a `.zb` import: join merges it.
+      if (isComponentModule(key, files)) continue;
+      if (!(key in extras)) { missing.push({ key: from, spec }); continue; }
+      if (!(localSpecifier(key) in locals)) {
+        locals[localSpecifier(key)] = '';
+        locals[localSpecifier(key)] = rewrite(extras[key], key);
+      }
+      out = `${out.slice(0, start)}${JSON.stringify(localSpecifier(key))}${out.slice(end)}`;
     }
-    return statement.replace(`${quote}${spec}${quote}`, `${quote}${localSpecifier(key)}${quote}`);
-  });
+    return out;
+  };
   // Each module's imports resolve from its own file's key (a package's has no leading slash).
   return { modules: modules.map((module) => ({ ...module, code: rewrite(module.code, module.key ?? `/${module.path.replace(/\.js$/, '.zb')}`) })), locals, missing };
 }

@@ -2,7 +2,8 @@
 // its props through the code path the UI uses, then passes the round-trip and compile checks. That
 // path is the controller's: the control's input, as the inspector sends it, goes through
 // propCommit / resetCommit (src/app/commit.js, which main.js's onPropEdit and onPropReset call),
-// then Workspace.edit. Only the DOM around it (the event, the 1-second Undo-press guard) isn't run.
+// then Workspace.edit, with the controller's verify step (commit.js verifier). Only the DOM around
+// it (the event, the guard for a field left by pressing Undo) isn't run.
 //
 // For each component, in a workspace over all of Zubra UI's files (as the Builder opens it):
 // - it opens: its preview compiles (compilePreview, the same as the UI), and it has a manifest;
@@ -18,7 +19,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { propCommit, resetCommit } from '../src/app/commit.js';
+import { propCommit, resetCommit, verifier } from '../src/app/commit.js';
 import { bindingOf, literalText, propsOf } from '../src/core/props.js';
 import { assertLossless, pathOf, scan } from '../src/core/scanner.js';
 import { memoryStore } from '../src/core/stores.js';
@@ -75,6 +76,17 @@ function commitFor(target, prop, value) {
   return commit;
 }
 
+/**
+ * A workspace as the controller makes one (main.js): with its verify step, which refuses an edit
+ * that adds a compile error, given the file and what it imports from the workspace's texts.
+ */
+function acceptanceWorkspace(store) {
+  const workspace = new Workspace({ compiler, store });
+  const texts = () => Object.fromEntries(Object.keys(sources).map((k) => [k, workspace.files.get(k) ?? sources[k]]));
+  workspace.verify = verifier(compiler, async (key) => closure(texts(), key));
+  return workspace;
+}
+
 const defaults = (declaration) => Object.fromEntries(propsOf(declaration).map((prop) => [prop.name, prop.default]));
 const linesOutside = (text, start, end) => {
   const from = text.lastIndexOf('\n', start - 1) + 1;
@@ -85,7 +97,7 @@ const results = { components: [], children: [] };
 
 test(`B2: every Zubra UI component opens, and each of its props is edited (${components.length} components)`, async () => {
   const store = memoryStore(sources, { name: 'Zubra UI' });
-  const workspace = new Workspace({ compiler, store });
+  const workspace = acceptanceWorkspace(store);
   const tally = { components: 0, opened: 0, props: 0, edited: 0, readOnly: 0, readOnlyBy: {}, formatted: 0 };
   const failures = [];
   for (const component of components) {
@@ -164,7 +176,7 @@ test(`B2: every Zubra UI component opens, and each of its props is edited (${com
 
 test('B2: props written on child component tags are set, reset and undone', async () => {
   const store = memoryStore(sources, { name: 'Zubra UI' });
-  const workspace = new Workspace({ compiler, store });
+  const workspace = acceptanceWorkspace(store);
   const tags = new Map();
   for (const key of Object.keys(sources)) {
     const declaration = compiler.manifest(key, closure(sources, key)).declaration;

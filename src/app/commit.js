@@ -1,7 +1,7 @@
 // What a committed inspector control turns into: the edit for the tag the inspector showed. The
 // controller (main.js) runs these through Workspace.edit, and so does the acceptance test
 // (test/components.test.js): one code path. Pure, no DOM.
-import { EditRefused } from '../core/edit.js';
+import { EditRefused, addedErrors } from '../core/edit.js';
 import { propEdit, resetEdit, valueFromInput } from '../core/props.js';
 import { elementAtPath } from '../core/scanner.js';
 
@@ -33,6 +33,19 @@ export function propCommit(target, name, input) {
   const read = valueFromInput(prop, input);
   if (read.error) return { error: `Expected ${read.error}`, prop };
   return { prop, label: name, value: read.value, make: onTag(target, (current, element) => propEdit(current, element, prop, read.value, { host: target.host })) };
+}
+
+/**
+ * The Workspace's `verify` step: an edit may add no compile error to its file (the pipeline
+ * already refuses one that wouldn't parse; this catches a value the compiler rejects, such as a
+ * literal of the wrong kind for a prop). Errors the file already had don't count.
+ * `filesFor(key)` gives the file and what it imports, by key.
+ */
+export function verifier(compiler, filesFor) {
+  return async (key, before, after) => {
+    const added = addedErrors(compiler, key, await filesFor(key), before, after);
+    if (added.length) throw new EditRefused('the edit would stop the file compiling', added);
+  };
 }
 
 /** Reset for prop `name`: `{ label, make }`, or null if the target has no such prop. */

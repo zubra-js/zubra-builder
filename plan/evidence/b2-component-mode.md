@@ -4,8 +4,8 @@
 
 ```sh
 npm run dev                                                           # the Builder, http://localhost:5173
-ZUBRA_DIR=../zubra ZUBRA_UI_DIR=../zubra-ui KIT_DIR=../kit npm test   # 43 Node tests
-npx playwright test                                                   # 49 browser tests
+ZUBRA_DIR=../zubra ZUBRA_UI_DIR=../zubra-ui KIT_DIR=../kit npm test   # 48 Node tests
+npx playwright test                                                   # 53 browser tests
 ```
 
 ## The acceptance test
@@ -25,7 +25,7 @@ npx playwright test                                                   # 49 brows
 - `propCommit` aims the edit at the tag by its path, and refuses the edit if the tag has moved;
 - `Workspace.edit` then makes the edit.
 
-Not run are the DOM event and the controller's one-second guard for a field left by pressing Undo, which the browser tests cover.
+The test's workspace has the controller's erify step too (erifier, src/app/commit.js), which refuses an edit that adds a compile error. Not run are the DOM event and the controller's guard for a field left by pressing Undo, which the browser tests cover.
 
 Each edit sets a different value of the prop's kind:
 - **choice:** another choice;
@@ -67,9 +67,9 @@ No prop is read-only, because every Zubra UI default is text or a literal the Bu
 | Every Zubra UI component opens and runs | Opens all 100 from the picker. Each preview's bridge reports ready, the element is defined, its host is selected, and the page has no errors. |
 | Zubra UI by name | Editing `toggle-switch`'s label is a one-line change in the in-memory copy, the preview shows it, **Save as…** is offered, and undo restores it. |
 
-**Run counts,** after the fourth check (below):
-- the whole browser suite: 49 tests, 147 of 147 with `--repeat-each 3`;
-- the whole Node suite: 43 tests, with `ZUBRA_DIR` at an export of zubra `a12b622b` (`plan/evidence/b1-spikes.md` says how).
+**Run counts,** after the fifth check (below):
+- the whole browser suite: 53 tests, 159 of 159 with `--repeat-each 3`;
+- the whole Node suite: 48 tests, with `ZUBRA_DIR` at an export of zubra `a12b622b` (`plan/evidence/b1-spikes.md` says how).
 
 ## The MVP definition, item by item
 
@@ -81,7 +81,7 @@ No prop is read-only, because every Zubra UI default is text or a literal the Bu
 | 4 | An inspector lists the props from the manifest (types, defaults, enum values as choices) and edits them | One control per manifest prop:<br>• a union of strings is a `select-field` of its values;<br>• `boolean` is a `toggle-switch`;<br>• `number` and `string` are `text-field`s;<br>• anything else is a literal field.<br>Each control shows the type and the default (on a child tag: "not set · default …"). Read-only props say why. |
 | 5 | Every edit is a minimal text edit, run through `zubra fmt`, then the preview reloads. Script, style, `{…}`, comments and JSX are never touched | **Minimal edit:** the edit is the value's own range, or one inserted attribute.<br>**fmt:** `formatRange` lays out the touched lines when they were fmt-clean before (open question Q1).<br>**Reload:** a new iframe after every edit.<br>**Untouched:** B1a's corpus round-trip and the acceptance test check that nothing else changes. |
 | 6 | Undo and redo | The Undo and Redo buttons, and Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, everywhere in the Builder's window except a field holding typing not yet written (that is the field's own undo). While the keyboard focus is inside the preview (reached with Tab), keys are the preview's: the Builder never takes undo from it (round 2). Each step writes the exact previous text, only if the file still holds what the Builder wrote. |
-| 7 | The Builder's own UI is built with Zubra UI | The Builder is a Zubra app. Its page is two Zubra components, compiled by `@zubra/unplugin`:<br>• `src/app/views/builder-app.zb`: the bar, the files, the problems, the preview pane and the status line;<br>• `src/app/views/builder-inspector.zb`: one control per prop.<br>They are made of Zubra UI components from `zubra-ui@8ee30e2`: `select-field`, `action-button`, `tool-bar`, `toggle-switch`, `tree-view`, `text-field`, `alert-banner` and `empty-state`. The theme is Zubra UI's (`themes/default.css`).<br>Both take data in through props and send actions out through events. `builder-inspector` is a leaf; `builder-app` contains it. The controller (`src/app/main.js`) holds the workspace, the preview and the selection, as Zubra's component guide puts app state outside components. |
+| 7 | The Builder's own UI is built with Zubra UI | The Builder is a Zubra app. Its page is two Zubra components, compiled by `@zubra/unplugin`:<br>• `src/app/views/builder-app.zb`: the bar, the files, the problems, the preview pane and the status line;<br>• `src/app/views/builder-inspector.zb`: one control per prop.<br>They are made of Zubra UI components from `zubra-ui@8ee30e2`: `select-field`, `action-button`, `toggle-switch`, `tree-view`, `text-field`, `alert-banner`, `empty-state` and `copy-button`. The theme is Zubra UI's (`themes/default.css`).<br>Both take data in through props and send actions out through events. `builder-inspector` is a leaf; `builder-app` contains it. The controller (`src/app/main.js`) holds the workspace, the preview and the selection, as Zubra's component guide puts app state outside components. |
 
 ## Checking the MVP by using it
 
@@ -161,7 +161,7 @@ A workflow ran three more finders against the pushed commit (`9fa3c40`):
 
 Each finding then went to a separate verifier, who had to reproduce it from scratch, and judge whether it was in scope. Of 14 findings, 13 were reproduced and in scope, and all 13 are fixed.
 
-The new tests are `e2e/mvp-check-3.spec.js` (7 browser tests) and three Node tests in `test/usage.test.js`. With `src/` stashed, all 7 browser tests fail. Three of the 13 fixes are a doc edit (the ADR), a config change (Playwright's output folder) and a test change (the acceptance test), so they have no failing test of their own.
+The new tests are `e2e/mvp-check-3.spec.js` (7 browser tests) and, in `test/usage.test.js`, one new Node test and new checks in two existing ones. With `src/` stashed, all 7 browser tests fail. Three of the 13 fixes are a doc edit (the ADR), a config change (Playwright's output folder) and a test change (the acceptance test), so they have no failing test of their own.
 
 | Severity | Finding | Fix |
 |---|---|---|
@@ -203,6 +203,28 @@ The new tests are `e2e/mvp-check-4.spec.js` (6 browser tests), a stronger `image
 | low | **Row 6 of the MVP table said Ctrl+Z works "everywhere".** It doesn't while the keyboard focus is in the preview. | Row 6 and the limits say so |
 | low | **The third check's commit message overstated its tests.** It said every fix had a failing test; three are a doc, a config and a test change. | Said so above (history is not rewritten) |
 
+## The fifth check
+
+The same workflow ran against `7ff6849`. It confirmed 9 findings and rejected none; all 9 are fixed.
+
+The new tests:
+- `e2e/mvp-check-5.spec.js`: 3 browser tests;
+- `e2e/scrollbar.spec.js`: 1 browser test. It is in its own file because it runs Chromium with scrollbars drawn, which Playwright hides headless.
+- `test/imports.test.js`: 5 Node tests.
+
+With `src/` stashed, all 4 browser tests fail.
+
+| Severity | Finding | Fix |
+|---|---|---|
+| medium | **The preview's scrollbar changed the selection.** Dragging its thumb or clicking its track selected the component, because a press on a scrollbar counted as a click on the stage. | A press on a scrollbar isn't a pick |
+| medium | **An edit typed within a second of pressing Undo was dropped**, even one typed after the undo | Only the field that had the focus when Undo or Redo was pressed is dropped, and only once |
+| medium | **A commented-out import stopped the preview.** An import in a component's script that was commented out (`// import './old.zb'`), or one inside a string, was taken for a real one, so the preview failed or pulled in a file that doesn't compile. | Imports are found by a small lexer that skips comments, strings, template literals and regular expressions (`src/core/imports.js`). It reads only a `.zb` file's `<script>` blocks. |
+| medium | **The acceptance test skipped the `verify` step the UI's workspaces have** | The step is `verifier` in `src/app/commit.js`; the controller and the test both build their workspace with it. Still 451 of 451. |
+| low | **Enter in a form field in the preview selected the form's submit button.** The browser clicks it for the field. | A keyboard click picks only the focused element |
+| low | **Elements inside a `<textarea>` were marked,** and the marks showed up as text in the preview | Nothing inside a raw-text element is marked |
+| low | **Reset failed on `label="1"tone="2"`.** Removing `label` ran the tag name into `tone`, and the edit was refused. | One space is kept when the next attribute follows directly |
+| low | **The MVP table's row 7 was out of date.** It listed `tool-bar`, which is gone, and left out `copy-button`. | Corrected |
+| low | **The third check's notes overcounted its Node tests.** They said three new ones in `test/usage.test.js`; there was one, plus new checks in two existing ones. | Corrected |
 ## The roadmap's component mode: every variant, and how to use it
 
 The roadmap's component mode also promises "see every variant" and "copy the usage snippet or `shadcn add` command". Both are now in the Builder (open question Q8; theme tokens are B3).

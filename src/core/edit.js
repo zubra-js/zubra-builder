@@ -41,7 +41,11 @@ export function setAttribute(doc, element, name, value, { useSite = false, attri
 export function removeAttribute(doc, element, name) {
   const attr = findAttribute(doc.src, element, name);
   if (!attr) return null;
-  return { start: attr.wsBefore.start, end: attr.end, text: '', region: tagRegion(element) };
+  // `label="1"tone="2"`: with nothing between it and the next attribute, the space before it is
+  // what keeps the next one apart from the name before.
+  const next = doc.src[attr.end] ?? '';
+  const keep = next !== '' && !/[\s>/]/.test(next) ? ' ' : '';
+  return { start: attr.wsBefore.start, end: attr.end, text: keep, region: tagRegion(element) };
 }
 
 /** The edit that adds `text` (a whole attribute, `name="v"`) to an element's open tag. */

@@ -100,6 +100,13 @@ export function bridge({ channel, setup }) {
   // The pointer left the preview: nothing is under it.
   document.addEventListener('pointerout', (event) => { if (!event.relatedTarget) hover(null); }, true);
 
+  /** The focused element, through open shadow roots. */
+  const deepActive = () => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active;
+  };
+
   let pressed = []; // the elements under the last press that selected, innermost first
   const select = (event) => {
     const path = event.composedPath().filter((node) => node instanceof Element);
@@ -116,8 +123,21 @@ export function bridge({ channel, setup }) {
   // A press that moved (a drag) picks only if it ends on what it began on: what was pressed is
   // what is selected.
   const down = new Map(); // pointerId → { x, y, target }
+  // A press on a scrollbar is scrolling, not picking: the press lands on the scrolled element,
+  // outside its client area.
+  const onScrollbar = (event) => {
+    const target = event.composedPath()[0];
+    if (!(target instanceof Element)) return false;
+    if (target === document.documentElement || target === document.body && document.scrollingElement === document.body) {
+      const root = document.scrollingElement ?? document.documentElement;
+      return event.clientX >= root.clientWidth || event.clientY >= root.clientHeight;
+    }
+    // Only an element that scrolls has a scrollbar (an inline <span> has no client box at all).
+    const scrolls = target.clientWidth > 0 && (target.scrollHeight > target.clientHeight || target.scrollWidth > target.clientWidth);
+    return scrolls && (event.offsetX >= target.clientLeft + target.clientWidth || event.offsetY >= target.clientTop + target.clientHeight);
+  };
   document.addEventListener('pointerdown', (event) => {
-    if (event.isPrimary && event.button === 0) down.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.composedPath()[0] });
+    if (event.isPrimary && event.button === 0 && !onScrollbar(event)) down.set(event.pointerId, { x: event.clientX, y: event.clientY, target: event.composedPath()[0] });
   }, true);
   document.addEventListener('pointercancel', (event) => down.delete(event.pointerId), true);
   document.addEventListener('pointerup', (event) => {
@@ -131,8 +151,10 @@ export function bridge({ channel, setup }) {
     if (!picking) return;
     event.preventDefault();
     event.stopPropagation();
-    // A click with no pointer (Enter or Space on a focused button) selects too.
-    if (event.detail === 0 && !event.pointerType) select(event);
+    // A click with no pointer (Enter or Space on a focused button) selects too, but only one on
+    // the focused element: Enter in a form's field clicks its submit button for it, and that
+    // button wasn't what the user was on.
+    if (event.detail === 0 && !event.pointerType && event.composedPath()[0] === deepActive()) select(event);
   }, true);
 
   document.addEventListener('DOMContentLoaded', async () => {

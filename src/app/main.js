@@ -8,13 +8,14 @@ import './views/builder-app.zb';
 import { demos } from 'zubra-ui/site/demos.js';
 import previewImports from 'virtual:preview-imports';
 import { commit as libraryCommit, index as libraryIndex, sources as librarySources } from 'virtual:zubra-ui';
-import { EditRefused, addedErrors } from '../core/edit.js';
+import { EditRefused } from '../core/edit.js';
+import { importSpecifiers, zbImports } from '../core/imports.js';
 import { bindingOf, propsOf } from '../core/props.js';
 import { elementAtPath, lineColumn, pathOf, scan } from '../core/scanner.js';
 import { COMPONENT_FILE, Conflict, directoryStore, memoryStore } from '../core/stores.js';
 import { Workspace } from '../core/workspace.js';
 import { compilePreview, isJsx, previewDocument, previewModules, resolveKey } from '../preview/build.js';
-import { propCommit, resetCommit } from './commit.js';
+import { propCommit, resetCommit, verifier } from './commit.js';
 import { loadCompiler } from './compiler.js';
 import { inspectorRows } from './inspector.js';
 import { instanceFor } from './instance.js';
@@ -36,7 +37,7 @@ const state = {
   manifests: new Map(), // [key, text] → declaration
   devtools: null,
   errors: {}, // prop name → message, for the selected tag
-  historyPressed: -Infinity, // when the pointer last went down on Undo or Redo
+  historyPressed: null, // { name, at }: the inspector field that had the focus when the pointer went down on Undo or Redo
   inspecting: null, // { key, path, tag, props, host }: what the inspector's rows are for
   refreshes: 0, // each refresh's number: one that a later refresh overtook does nothing
 };
@@ -45,16 +46,22 @@ const state = {
 const inspector = () => app.querySelector('builder-inspector');
 const previewHost = () => app.querySelector('#preview-host');
 
-const IMPORT = /\bimport\s+(?:[^'";]*?\sfrom\s+)?['"]([^'"]+\.zb(?:\.[jt]sx)?)['"]/g;
-/** Relative imports of script modules (not components) in a component's or module's text. */
-const SCRIPT_IMPORT = /\b(?:import\s*|(?:import|export)\s[^;'"]*?\bfrom\s*)['"](\.{1,2}\/[^'"]+\.m?js)['"]/g;
+/**
+ * A file's import specifiers: a `.zb`'s `<script>` blocks, or a whole `.js` module. Comments and
+ * strings aren't imports (src/core/imports.js). A JSX component's imports are its own business.
+ */
+const importsOf = (key, text) => (isJsx(key) ? [] : /\.zb$/.test(key) ? zbImports(text) : importSpecifiers(text)).map((found) => found.spec);
+/** A component the specifier names (`./x.zb`, `pkg/x.zb.tsx`). */
+const isComponentSpec = (spec) => /\.zb(?:\.[jt]sx)?$/.test(spec);
+/** A relative script module (`./words.js`, `../lib/x.mjs`). */
+const isScriptSpec = (spec) => /^\.{1,2}\//.test(spec) && /\.m?js$/.test(spec);
 
 /** The `.js` and `.mjs` files the components import, followed transitively, by key. */
 async function scriptsFor(files) {
   const extras = {};
   const visit = async (from, text) => {
-    for (const match of text.matchAll(SCRIPT_IMPORT)) {
-      const key = resolveKey(from, match[1]);
+    for (const spec of importsOf(from, text).filter(isScriptSpec)) {
+      const key = resolveKey(from, spec);
       if (key in extras || ['.zb', '.zb.tsx', '.zb.jsx'].some((ext) => key.replace(/\.js$/, ext) in files)) continue;
       // A package's own script is beside it in node_modules; the folder's file of the same path
       // is another file.
@@ -140,8 +147,7 @@ async function closure(entry) {
         return;
       }
     }
-    if (isJsx(key)) return; // a JSX component's imports are its own business
-    for (const match of files[key].matchAll(IMPORT)) await visit(match[1].startsWith('.') ? resolveKey(key, match[1]) : match[1]);
+    for (const spec of importsOf(key, files[key]).filter(isComponentSpec)) await visit(spec.startsWith('.') ? resolveKey(key, spec) : spec);
   };
   await visit(entry);
   return files;
@@ -410,17 +416,30 @@ async function showSelection() {
   state.inspecting = { workspace: state.workspace, key: state.entry, path: state.selection.path, tag: element.name, props: propsOf(declaration), host };
 }
 
+/** The prop whose inspector field has the keyboard focus, or null. */
+function focusedProp() {
+  let node = document.activeElement;
+  while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
+  // Up from the focused field, across shadow roots, to its row (`data-prop`).
+  for (; node; node = node.parentNode ?? node.host) if (node instanceof HTMLElement && node.dataset.prop) return node.dataset.prop;
+  return null;
+}
+
 /** A control was committed in the inspector: check the value, then edit (src/app/commit.js). */
 async function onPropEdit({ name, input }) {
   const target = state.inspecting;
   const prop = target?.props.find((p) => p.name === name);
   if (!prop) return;
   // A text field is committed when it's left. When it's left because Undo or Redo is being
-  // pressed, what was typed is dropped: the history step is what was asked for.
-  if (['text', 'number', 'literal'].includes(prop.control) && performance.now() - state.historyPressed < 1000) {
+  // pressed, what was typed is dropped: the history step is what was asked for. Only that field's
+  // commit, once: an edit typed after the undo is the user's next edit.
+  const pending = state.historyPressed;
+  if (pending?.name === name && ['text', 'number', 'literal'].includes(prop.control) && performance.now() - pending.at < 1000) {
+    state.historyPressed = null;
     status(`Dropped the unsaved ${name} field for the undo or redo.`);
     return showSelection();
   }
+  state.historyPressed = null;
   const commit = propCommit(target, name, input);
   if (commit.error) {
     state.errors = { ...state.errors, [name]: commit.error };
@@ -514,16 +533,8 @@ async function openLibrary(name) {
   await openFile(key);
 }
 
-/**
- * Before an edit is written: it must not stop the file compiling. (The pipeline already refuses
- * one that wouldn't parse; this catches a value the compiler rejects, such as a literal of the
- * wrong kind for a prop.) Errors the file already had don't count.
- */
-async function verifyEdit(key, before, after) {
-  const files = await closure(key);
-  const added = addedErrors(state.compiler, key, files, before, after);
-  if (added.length) throw new EditRefused('the edit would stop the file compiling', added);
-}
+/** Before an edit is written: it may add no compile error (src/app/commit.js `verifier`). */
+const verifyEdit = (key, before, after) => verifier(state.compiler, closure)(key, before, after);
 
 /** Whether the in-memory Zubra UI copy holds an edit (one not undone). */
 const libraryChanged = () => Boolean(state.library) && [...state.library.files].some(([key, text]) => text !== librarySources[key]);
@@ -551,7 +562,7 @@ async function firstFile(keys) {
     let text;
     try { text = await state.workspace.read(key); } catch { continue; } // opening it says why
     readable.push(key);
-    for (const match of text.matchAll(IMPORT)) if (match[1].startsWith('.')) imported.add(resolveKey(key, match[1]));
+    for (const spec of importsOf(key, text).filter(isComponentSpec)) if (spec.startsWith('.')) imported.add(resolveKey(key, spec));
   }
   return readable.find((key) => !imported.has(key)) ?? readable[0] ?? keys[0];
 }
@@ -663,7 +674,12 @@ function wire() {
     else openFile(event.detail);
   });
   app.addEventListener('selectpath', (event) => selectPath(event.detail));
-  app.addEventListener('historypress', () => { state.historyPressed = performance.now(); });
+  // Undo or Redo is about to be pressed: if an inspector field has the focus, the change it is
+  // about to commit (by being left) is the one to drop.
+  app.addEventListener('historypress', () => {
+    const name = focusedProp();
+    state.historyPressed = name ? { name, at: performance.now() } : null;
+  });
   app.addEventListener('undo', undo);
   app.addEventListener('redo', redo);
   app.addEventListener('saveas', () => saveAs().catch((error) => error.name !== 'AbortError' && status(error.message, 'danger')));
