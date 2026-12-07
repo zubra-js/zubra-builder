@@ -1,0 +1,13 @@
+<!--
+  What a visitor sees when a page isn't there (404) or something broke (500).
+-->
+<style>
+  section { padding: 3rem 0; text-align: center; }
+</style>
+<bakery-error status={404}>
+  <section>
+    <h1 zb-if={status === 404}>We couldn't find that page</h1>
+    <h1 zb-else>Something went wrong</h1>
+    <p>Go back to <a href="/shop">the shop</a> or <a href="/orders">today's orders</a>.</p>
+  </section>
+</bakery-error>

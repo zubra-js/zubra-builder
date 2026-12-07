@@ -1,0 +1,45 @@
+<!--
+  One customer: their details, which the counter can change, and notes about them.
+-->
+<script lang="ts">
+  'use route /customers/:id'
+  import { notFound } from '@zubra/router'
+  import '../../shared/ui/parts/page-head.zb'
+  import '../../shared/ui/parts/flash-note.zb'
+
+  export async function load({ context, params, url }) {
+    context.guard()
+    const customer = await context.customers.details(params.id)
+    if (!customer) return notFound()
+    return {
+      title: customer.name,
+      customer,
+      canEdit: context.can.editCustomers,
+      done: url.searchParams.get('done') ?? '',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  form { display: grid; gap: 0.5rem; max-width: 28rem; margin-bottom: 2rem; }
+</style>
+<customer-page customer={{}} can-edit={false} done="" problem="">
+  <page-head heading={customer.name} lede={customer.phone}></page-head>
+  <flash-note done={done} problem={problem}></flash-note>
+  <form zb-if={canEdit} method="post" action={`/customers/${customer.id}`}>
+    <label>Name <input name="name" value={customer.name} required></label>
+    <label>Email <input name="email" type="email" value={customer.email}></label>
+    <label>Phone <input name="phone" type="tel" value={customer.phone}></label>
+    <button type="submit">Save</button>
+  </form>
+  <h2>Notes</h2>
+  <ul>
+    <zb-each items={customer.notes ?? []} as="note" key={note.id}>
+      <li>{note.body} <small>{note.createdAt}</small></li>
+    </zb-each>
+  </ul>
+  <form zb-if={canEdit} method="post" action={`/customers/${customer.id}/notes`}>
+    <label>New note <textarea name="body" rows="3" required></textarea></label>
+    <button type="submit">Add note</button>
+  </form>
+</customer-page>

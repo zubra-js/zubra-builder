@@ -1,0 +1,51 @@
+<!--
+  The basket: take things out, then give a name and a pick-up day to place the order.
+-->
+<script lang="ts">
+  'use route /shop/cart'
+  import '../../shared/ui/parts/empty-note.zb'
+  import '../../shared/ui/parts/flash-note.zb'
+
+  export async function load({ context, url }) {
+    return {
+      title: 'Your basket',
+      lines: await context.catalog.cart(),
+      cart: context.cartId,
+      done: url.searchParams.get('done') ?? '',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 0.5rem; border-bottom: 1px solid #e8d9c5; text-align: left; }
+  .checkout { display: grid; gap: 0.75rem; max-width: 24rem; margin-top: 2rem; }
+</style>
+<cart-page lines={[]} cart="" done="" problem="">
+  <h1>Your basket</h1>
+  <flash-note done={done} problem={problem}></flash-note>
+  <empty-note zb-if={lines.length === 0} message="Your basket is empty."></empty-note>
+  <table zb-else>
+    <tbody>
+      <zb-each items={lines} as="line" key={line.productId}>
+        <tr>
+          <td>{line.quantity} × {line.name}</td>
+          <td>
+            <form method="post" action="/shop/cart/remove">
+              <input type="hidden" name="cart" value={cart}>
+              <input type="hidden" name="product" value={line.productId}>
+              <button type="submit">Take out</button>
+            </form>
+          </td>
+        </tr>
+      </zb-each>
+    </tbody>
+  </table>
+  <form zb-if={lines.length > 0} class="checkout" method="post" action="/shop/orders">
+    <input type="hidden" name="cart" value={cart}>
+    <label>Your name <input name="name" autocomplete="name" required></label>
+    <label>Phone <input name="phone" type="tel" autocomplete="tel"></label>
+    <label>Pick up on <input name="pickup" type="date" required></label>
+    <button type="submit">Place order</button>
+  </form>
+</cart-page>

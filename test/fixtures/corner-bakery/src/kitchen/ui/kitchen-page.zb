@@ -1,0 +1,51 @@
+<!--
+  The kitchen's list for the day: every line on every order, waiting, baking or done.
+-->
+<script lang="ts">
+  'use route /kitchen'
+  // Reaches into the orders feature's rules for the state words. It should ask the facade instead.
+  import { statusLabel } from '../../orders/domain/order.ts'
+  import '../../shared/ui/parts/page-head.zb'
+  import '../../shared/ui/parts/flash-note.zb'
+  import '../../shared/ui/parts/empty-note.zb'
+
+  export async function load({ context, url }) {
+    context.guard()
+    if (!context.can.bake) return { title: 'Kitchen', lines: [], canBake: false }
+    const day = url.searchParams.get('day') ?? new Date().toISOString().slice(0, 10)
+    const lines = await context.kitchen.queue(day)
+    return {
+      title: 'Kitchen',
+      lines: lines.map((line) => ({ ...line, label: statusLabel(line.state) })),
+      canBake: true,
+      done: url.searchParams.get('done') ?? '',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  ol { padding-left: 1.25rem; }
+  li { display: flex; gap: 0.75rem; align-items: center; padding: 0.4rem 0; }
+  .batch { display: flex; gap: 0.5rem; margin-top: 2rem; }
+</style>
+<kitchen-page lines={[]} can-bake={false} done="" problem="">
+  <page-head heading="Kitchen"></page-head>
+  <flash-note done={done} problem={problem}></flash-note>
+  <p zb-if={!canBake}>Only the kitchen sees this list.</p>
+  <empty-note zb-else-if={lines.length === 0} message="Nothing to bake."></empty-note>
+  <ol zb-else>
+    <zb-each items={lines} as="line" key={line.lineId}>
+      <li>
+        <span>#{line.orderNumber} · {line.quantity} × {line.product} · {line.label}</span>
+        <form zb-if={line.state === 'waiting'} method="post" action={`/kitchen/${line.lineId}/start`}><button type="submit">Start</button></form>
+        <form zb-if={line.state === 'baking'} method="post" action={`/kitchen/${line.lineId}/done`}><button type="submit">Done</button></form>
+      </li>
+    </zb-each>
+  </ol>
+  <form zb-if={canBake} class="batch" method="post" action="/kitchen/batches">
+    <label>Product <input name="product" required></label>
+    <label>How many <input name="quantity" type="number" min="1" required></label>
+    <label>Day <input name="day" type="date" required></label>
+    <button type="submit">Plan a batch</button>
+  </form>
+</kitchen-page>

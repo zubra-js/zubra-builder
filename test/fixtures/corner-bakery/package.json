@@ -1,0 +1,29 @@
+{
+  "name": "corner-bakery",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Orders, baking and pick-up for a small corner bakery. An invented test fixture for the Zubra Builder.",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "start": "node bin/serve.ts",
+    "migrate": "node bin/migrate.ts",
+    "typecheck": "tsc --noEmit",
+    "lint:boundaries": "depcruise src --config .dependency-cruiser.cjs",
+    "test:unit": "node --test \"src/**/domain/*.test.ts\"",
+    "test:integration": "node --test \"test/integration/*.test.ts\"",
+    "test:e2e": "playwright test",
+    "check": "npm run typecheck && npm run lint:boundaries && npm run test:unit",
+    "backup": "node bin/backup.ts",
+    "deploy:preview": "railway up --environment preview"
+  },
+  "dependencies": {
+    "@zubra/compiler": "6.0.6",
+    "@zubra/router": "6.0.6",
+    "@zubra/runtime": "6.0.6",
+    "@zubra/server": "6.0.6",
+    "hono": "4.13.23"
+  }
+}

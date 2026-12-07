@@ -1,0 +1,13 @@
+<!--
+  What happened after a form was sent: `done` in green, `problem` in red. Pages pass both from the
+  address (?done= and ?problem=); nothing shows when both are empty.
+-->
+<style>
+  .note { padding: 0.6rem 0.9rem; border-radius: 0.5rem; margin-bottom: 1rem; }
+  .done { background: #e7f5ea; color: #1d5b2c; }
+  .problem { background: #fbe9e7; color: #8a1f11; }
+</style>
+<flash-note done="" problem="">
+  <p zb-if={problem} class="note problem" role="alert">{problem}</p>
+  <p zb-else-if={done} class="note done" role="status">{done}</p>
+</flash-note>

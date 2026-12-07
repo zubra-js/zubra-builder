@@ -1,0 +1,14 @@
+{
+  "source": "zubra-ui",
+  "version": "0.1.0",
+  "components": {
+    "divider-line.zb": {
+      "from": "components/divider-line.zb",
+      "sha256": "5425bb9f6a89f048d3eddace9c770e10fce8a06a8e9ac576c5da88984395abe2"
+    },
+    "live-pill.zb": {
+      "from": "components/live-pill.zb",
+      "sha256": "658393396d1bc4529033b8c611a739d663bb8d9fa2a047ff643ed63b7f97b15b"
+    }
+  }
+}

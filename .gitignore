@@ -4,3 +4,6 @@ playwright-report/
 .shells/
 spikes/shell-parity/webview2/bin/
 spikes/shell-parity/webview2/obj/
+
+# Private names kept out of commits (scripts/privacy-check.mjs); on the owner's machine only
+.private-names

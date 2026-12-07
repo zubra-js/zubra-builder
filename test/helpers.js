@@ -85,3 +85,35 @@ export function scriptsFor(dir, files) {
   for (const [key, text] of Object.entries(files)) visit(key, text);
   return extras;
 }
+
+/**
+ * A System mode reader over a folder on disk (src/core/system/reader.js's shape), for the tests:
+ * the same skips and refusals as the browser's. `opened` records every key it read.
+ */
+export function folderReader(dir) {
+  const opened = [];
+  return {
+    opened,
+    async list() {
+      const { isSecret, skipFolder } = await import('../src/core/system/reader.js');
+      const out = [];
+      const walk = (at, prefix) => {
+        for (const name of readdirSync(at)) {
+          const path = join(at, name);
+          const key = `${prefix}${name}`;
+          if (statSync(path).isDirectory()) { if (!skipFolder(name)) walk(path, `${key}/`); } else if (!isSecret(key)) out.push({ key, size: statSync(path).size });
+        }
+      };
+      walk(dir, '/');
+      return out.sort((a, b) => (a.key < b.key ? -1 : 1));
+    },
+    async read(key) {
+      const { isSecret, MAX_BYTES } = await import('../src/core/system/reader.js');
+      if (isSecret(key)) throw new Error(`${key} isn't read: it may hold a secret`);
+      opened.push(key);
+      const path = join(dir, ...key.split('/').filter(Boolean));
+      if (statSync(path).size > MAX_BYTES) throw new Error(`${key} is over 2 MB`);
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
+    },
+  };
+}

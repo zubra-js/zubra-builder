@@ -1,0 +1,20 @@
+<!--
+  How to find the bakery, and a form for groups who want to visit the kitchen.
+-->
+<script lang="ts">
+  'use route'
+
+  export async function load({ url }) {
+    return { title: 'Visit', sent: url.searchParams.get('sent') === '1' }
+  }
+</script>
+<visit-page sent={false}>
+  <h1>Visit us</h1>
+  <p>We're on the corner of Mill Lane and Bridge Street.</p>
+  <p zb-if={sent} role="status">Thanks, we'll be in touch.</p>
+  <form zb-else method="post" action="/visit/request">
+    <label>Your name <input name="name" required></label>
+    <label>Group size <input name="size" type="number" min="2" max="12"></label>
+    <button type="submit">Ask to visit the kitchen</button>
+  </form>
+</visit-page>

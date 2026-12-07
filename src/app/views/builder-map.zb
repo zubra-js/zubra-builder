@@ -1,0 +1,85 @@
+<!--
+  The Map: how the opened app is made, in plain words (plan/decisions/0003-system-mode.md). It
+  shows what the controller gives it (src/app/map-view.js) and reports what the person does.
+  @fires pageselect - A page was picked in the list; `detail` is its file key.
+  @fires designpage - "Design this page" was pressed; `detail` is the page's file key.
+  @fires refresh - "Read again" was pressed.
+-->
+<script>
+  import { emit } from '@zubra/runtime'
+  import 'zubra-ui/components/action-button.zb'
+  import 'zubra-ui/components/alert-banner.zb'
+  import 'zubra-ui/components/empty-state.zb'
+</script>
+<style>
+  :host { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); block-size: 100%; min-block-size: 0; }
+  .main { overflow: auto; padding: 1rem 1.25rem; min-block-size: 0; }
+  .about { overflow: auto; padding: 1rem; border-inline-start: 1px solid var(--border); position: relative; }
+  h2 { margin: 0; font-size: 1.15rem; }
+  h3 { margin: 1.25rem 0 0.5rem; font-size: 1rem; }
+  .sub { margin: 0.2rem 0 0; color: var(--muted-foreground); font-size: 0.88rem; }
+  .lanes { display: grid; gap: 0.35rem; margin: 1rem 0 0; padding: 0; list-style: none; }
+  .lane { display: grid; grid-template-columns: 9rem 1fr; gap: 0.75rem; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); }
+  .lane strong { font-size: 0.9rem; }
+  .lane[data-later] { color: var(--muted-foreground); border-style: dashed; }
+  .group { margin-top: 1rem; }
+  .group-head { display: flex; gap: 0.5rem; align-items: baseline; }
+  .group-head span { color: var(--muted-foreground); font-size: 0.85rem; }
+  .pages { display: grid; margin: 0.4rem 0 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  .page { display: grid; grid-template-columns: minmax(10rem, 1.2fr) minmax(8rem, 1fr) minmax(8rem, 0.9fr) minmax(6rem, 0.6fr); gap: 0.75rem; align-items: baseline; inline-size: 100%; padding: 0.45rem 0.75rem; border: 0; border-block-start: 1px solid var(--border); background: none; color: inherit; font: inherit; font-size: 0.88rem; text-align: start; cursor: pointer; }
+  .pages li:first-child .page { border-block-start: 0; }
+  .page:hover { background: var(--accent); }
+  .page:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+  .page.selected { background: var(--accent); font-weight: 600; }
+  .address { font-family: ui-monospace, monospace; font-size: 0.82rem; overflow-wrap: anywhere; }
+  .muted { color: var(--muted-foreground); }
+  .notes { margin: 0.4rem 0 0; padding-inline-start: 1.1rem; color: var(--muted-foreground); font-size: 0.85rem; }
+  .about h3 { margin-top: 0; }
+  .about p { margin: 0.35rem 0; font-size: 0.9rem; }
+  .about .file { font-family: ui-monospace, monospace; font-size: 0.8rem; color: var(--muted-foreground); overflow-wrap: anywhere; }
+  .about action-button { margin-top: 0.75rem; }
+</style>
+<builder-map heading="" subtitle="" loading={false} error="" lanes={[]} groups={[]} problems={[]} unrecognised={[]} about={{ key: '', title: '', lines: [], file: '' }}>
+  <section class="main" aria-label="The app's map">
+    <empty-state zb-if={loading} heading="Reading the app…">The Builder is reading the folder's files. Nothing in it is run or changed.</empty-state>
+    <alert-banner zb-else-if={error} variant="danger" heading="The Builder couldn't read this app">{error}</alert-banner>
+    <div zb-else>
+      <h2 id="map-heading">{heading}</h2>
+      <p class="sub">{subtitle} <action-button id="map-refresh" variant="ghost" size="sm" onclick={() => emit('refresh')}>Read again</action-button></p>
+      <ul id="lanes" class="lanes" aria-label="At a glance">
+        <zb-each items={lanes} as="lane" key={lane.id}>
+          <li class="lane" data-lane={lane.id} data-later={lane.later ? '' : null}><strong>{lane.label}</strong><span>{lane.text}</span></li>
+        </zb-each>
+      </ul>
+      <alert-banner zb-if={problems.length > 0} id="map-problems" variant="warning" heading="Things the app's router would refuse">
+        <ul class="notes"><zb-each items={problems} as="problem" key={problem.message}><li>{problem.message}</li></zb-each></ul>
+      </alert-banner>
+      <h3 zb-if={groups.length > 0}>Pages</h3>
+      <zb-each items={groups} as="group" key={group.id}>
+        <div class="group" data-frame={group.id}>
+          <div class="group-head"><strong>{group.title}</strong><span>{group.address}</span></div>
+          <ul class="pages">
+            <zb-each items={group.pages} as="page" key={page.key}>
+              <li><button type="button" class="page" class:selected={page.selected} data-page={page.key} aria-pressed={page.selected ? 'true' : 'false'} onclick={() => emit('pageselect', page.key)}>
+                <span class="address">{page.address}</span><span>{page.title}</span><span class="muted">{page.who}</span><span class="muted">{page.feature}</span>
+              </button></li>
+            </zb-each>
+          </ul>
+        </div>
+      </zb-each>
+      <div zb-if={unrecognised.length > 0} id="map-unrecognised">
+        <h3>Not part of the map</h3>
+        <ul class="notes"><zb-each items={unrecognised} as="item" key={item.key}><li><span class="address">{item.key}</span>: {item.what}</li></zb-each></ul>
+      </div>
+    </div>
+  </section>
+  <aside class="about" aria-label="About this">
+    <div zb-if={about.key} id="map-about">
+      <h3>{about.title}</h3>
+      <zb-each items={about.lines} as="line" key={line}><p>{line}</p></zb-each>
+      <p class="file">{about.file}</p>
+      <action-button id="design-page" variant="primary" size="sm" onclick={() => emit('designpage', about.key)}>Design this page</action-button>
+    </div>
+    <p zb-else class="muted">Pick a page to see what it is, where it lives and who can see it.</p>
+  </aside>
+</builder-map>

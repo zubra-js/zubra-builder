@@ -1,0 +1,19 @@
+<!--
+  The frame around every page of the public site.
+-->
+<style>
+  :host { display: block; font-family: Georgia, serif; color: #2b211b; background: #fffaf3; min-height: 100vh; }
+  nav { display: flex; gap: 1rem; padding: 1rem 2rem; border-bottom: 2px solid #e8d9c5; }
+  main { max-width: 48rem; margin: 0 auto; padding: 2rem; }
+</style>
+<site-app>
+  <nav aria-label="Site">
+    <a href="/"><strong>Corner Bakery</strong></a>
+    <a href="/menu">Menu</a>
+    <a href="/about">About</a>
+    <a href="/visit">Visit</a>
+  </nav>
+  <main>
+    <zb-slot></zb-slot>
+  </main>
+</site-app>

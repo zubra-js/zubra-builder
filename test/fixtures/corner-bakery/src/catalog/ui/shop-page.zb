@@ -1,0 +1,47 @@
+<!--
+  Everything the bakery sells today. Staff who may change the shop also see "Add a product" and
+  a "Hide" button on each item.
+-->
+<script lang="ts">
+  'use route /shop'
+  import '../../shared/ui/parts/empty-note.zb'
+  import '../../shared/ui/parts/flash-note.zb'
+
+  export async function load({ context, url }) {
+    const products = await context.catalog.list()
+    return {
+      title: 'Order for pick-up',
+      products,
+      canEdit: context.can.editCatalog,
+      done: url.searchParams.get('done') ?? '',
+      problem: url.searchParams.get('problem') ?? '',
+    }
+  }
+</script>
+<style>
+  ul { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 1rem; }
+  li { padding: 1rem; border: 1px solid #e8d9c5; border-radius: 0.75rem; background: #fff; }
+</style>
+<shop-page products={[]} can-edit={false} done="" problem="">
+  <h1>Order for pick-up</h1>
+  <flash-note done={done} problem={problem}></flash-note>
+  <empty-note zb-if={products.length === 0} message="Nothing in the window yet. Come back after 7am."></empty-note>
+  <ul zb-else>
+    <zb-each items={products} as="product" key={product.id}>
+      <li>
+        <a href={`/shop/${product.slug}`}><strong>{product.name}</strong></a>
+        <p>{product.price}</p>
+        <form zb-if={canEdit} method="post" action={`/catalog/products/${product.slug}/hide`}>
+          <button type="submit">Hide</button>
+        </form>
+      </li>
+    </zb-each>
+  </ul>
+  <form zb-if={canEdit} method="post" action="/catalog/products">
+    <h2>Add a product</h2>
+    <label>Name <input name="name" required></label>
+    <label>Web name <input name="slug" required></label>
+    <label>Price in pence <input name="price" type="number" min="1" required></label>
+    <button type="submit">Add a product</button>
+  </form>
+</shop-page>

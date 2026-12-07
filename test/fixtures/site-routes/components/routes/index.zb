@@ -1,0 +1,10 @@
+<!--
+  The home page.
+-->
+<script lang="ts">
+  'use route'
+</script>
+<home-page>
+  <h1>Fresh every morning</h1>
+  <p>Bread, buns and pastries baked on the corner since six. See <a href="/menu">what's on today</a>.</p>
+</home-page>

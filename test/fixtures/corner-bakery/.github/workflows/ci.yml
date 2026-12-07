@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm run check
+
+  e2e:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run migrate
+        env:
+          BAKERY_DATABASE_PATH: ./e2e.db
+      - run: npm run test:e2e
+        env:
+          BAKERY_DATABASE_PATH: ./e2e.db
+          BAKERY_NOTICE_SECRET: ci-only-not-a-secret
+
+  container:
+    needs: e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t corner-bakery .
+      - run: docker run -d -p 3000:3000 -e BAKERY_NOTICE_SECRET=ci-only-not-a-secret --name bakery corner-bakery
+      - run: sleep 5 && curl --fail http://localhost:3000/healthz
