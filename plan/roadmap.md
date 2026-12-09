@@ -63,6 +63,16 @@ Web first, wrapped second. The Builder's own interface is built from Zubra UI (d
 
 Wrapper: **lean Tauri**, because the Rust crate can be called directly, binaries are small, and it matches the project. Fall back to **Electron** if B1's parity check finds the system webviews disagree with Chromium on things the preview depends on (`@scope`, `::part()`, popover, declarative shadow DOM, `grid-lanes`; Zubra's CI has already found WebKit quirks with `::part()` inside `@scope`). Test WebKitGTK on Linux first, where system webviews lag most.
 
+### As a VS Code custom editor
+
+The same web app can also ship as a **VS Code custom editor** (a webview panel): right-click a `.zb` file, choose "Open with Zubra Builder", edit visually. It fits the design because the file on disk is already the source of truth, so VS Code's tabs, git and undo history keep working. It costs mostly packaging, with three wrinkles:
+
+- Webviews have no File System Access API, so file reads and writes go as messages to the extension host.
+- The preview iframe has to work inside the webview's CSP.
+- The extension must be published to the Marketplace **and** Open VSX, so Cursor, Windsurf and VSCodium users get it. The Zubra language extension is not on Open VSX yet; the Builder extension is a reason to close that gap.
+
+**Forking VS Code (as Cursor did) is declined.** Cursor forked because it had to change the editor's core (inline completions, the diff UI, model integration). The Builder needs none of that. A fork means rebasing on VS Code's monthly releases indefinitely, Microsoft's Marketplace terms restrict forks, the audience (small businesses, and developers who already have an editor) does not want a full IDE, and a fork locks the shell to Electron. Revisit only if the Builder ever needs to change the editor itself.
+
 ### How far "no code" goes
 
 | Covered | Not covered |
@@ -86,6 +96,7 @@ Spikes may run now: they are days of work and tell us whether the plan holds. Th
 | **B1** | **Spikes.** (a) **Tree:** does the parser, or a private scanner, give spans for every template node and keep comments? Run the no-op round-trip over all `.zb` files in three repositories. (b) **Click to source:** a page in a browser loads the wasm compiler and a preview iframe; clicking a component host reports file and line; check what static markup needs. (c) **One edit:** change one prop in an inspector; the file changes by a one-line diff, `fmt` is idempotent, the preview reloads. (d) **Shell parity:** the same preview page in WebView2, WKWebView and WebKitGTK against Chromium, over the platform features listed above. | (a) 100% byte-identical no-ops, or a list of exact failures. (b) and (c) work on a Zubra UI component page. (d) a table of what differs |
 | **Gate** | **A second app is hand-assembled** (the theatre app is next) and the repeated steps are written down. Same gate that unparked the router. Without it, the Builder automates a guess. | The list exists and the Builder's first features are chosen from it |
 | **B2** | **Component mode.** Open a `.zb` file or a Zubra UI component; props from the manifest; every variant; edits written back. | Every Zubra UI component opens, and each prop edit passes the round-trip test |
+| **B2b** | **VS Code custom editor** (optional). Package component mode as a custom editor for `.zb` files; file access through the extension host; published to the Marketplace and Open VSX. | A `.zb` file opens in the Builder from VS Code and Cursor, an edit made there appears in the file and in VS Code's undo history |
 | **B3** | **Theme panel.** Lift the site's theme editor; edit tokens and scoped themes; writes theme set files. | A theme made in the panel produces the same CSS as the site's editor, byte for byte |
 | **B4** | **Project mode.** Pages, routes, nested layouts; move, wrap and delete elements; undo. | Build a three-page app with a layout from empty, then open it in VS Code: `zubra check` passes and no file has Builder-specific content |
 | **B5** | **One kit recipe.** The kit's `catalog` + `cart` + `checkout` as a recipe: component, routes, actions and config inserted together. | Tailgate's shopping path rebuilt from the palette, its browser tests passing unchanged |
@@ -94,7 +105,7 @@ Spikes may run now: they are days of work and tell us whether the plan holds. Th
 
 ## Out of scope
 
-A visual language for script logic; a hosted service, accounts or sync of projects; AI inside the Builder; deployment and hosting; collaboration (Sync could carry it later, not now); importing sites from other tools; mobile.
+A fork of VS Code; a visual language for script logic; a hosted service, accounts or sync of projects; AI inside the Builder; deployment and hosting; collaboration (Sync could carry it later, not now); importing sites from other tools; mobile.
 
 ## Risks
 
@@ -115,7 +126,8 @@ A visual language for script logic; a hosted service, accounts or sync of projec
 4. **Unknown constructs.** Preserve and mark opaque, never refuse to open? Recommendation: yes.
 5. **First user.** General developers in component mode first, with Potomac Solutions' businesses as the first project-mode users (theme, catalog and pages are what a business changes)? Recommendation: yes.
 6. **Recipes.** Do they live in the kit, with the Builder only inserting them? Recommendation: yes.
-7. **Start now?** Run B0 and B1 now and hold the build for the gate? Recommendation: yes; they are days of work and could also stop the idea cheaply.
+7. **VS Code.** Ship a custom editor after B2 (B2b), and decline forking VS Code? Recommendation: yes to both.
+8. **Start now?** Run B0 and B1 now and hold the build for the gate? Recommendation: yes; they are days of work and could also stop the idea cheaply.
 
 ## Survey questions it leaves
 
